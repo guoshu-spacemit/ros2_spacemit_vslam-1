@@ -16,6 +16,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/DmaDepthFrameDesc.msg"
   "msg/FeaturePoint.msg"
   "msg/FeaturePointArray.msg"
+  "msg/AlikedQuery.msg"
   DEPENDENCIES std_msgs)
 
 add_library(common_lifecycle SHARED src/async_lifecycle_node.cpp)

@@ -29,6 +29,7 @@ def recorded_mode(source, mode="auto"):
 
 def prepare(source, directory, profile, *, mode="auto", mapping=False,
             paused=False, features=True, domain=0):
+    """Validate a recording and write launch settings to a new replay directory."""
     source = Path(source).resolve(strict=True)
     directory = Path(directory).resolve()
     if not 0 <= domain <= 232 or mode not in ("auto", "vo", "vio"):
@@ -64,6 +65,7 @@ def prepare(source, directory, profile, *, mode="auto", mapping=False,
 
 
 def run(directory):
+    """Launch the saved replay session and return its exit status or zero on interruption."""
     directory = Path(directory)
     session = json.loads((directory / "session.json").read_text())
     # Recheck immediately before launch; source files may change after prepare.
@@ -79,6 +81,7 @@ def run(directory):
     interrupted = False
 
     def stop(*_):
+        """Forward the interrupt to the running replay and remember the shutdown request."""
         nonlocal interrupted
         # systemd/terminal sends SIGINT to the whole process group. The child
         # launch/recorder drains itself; keep the supervisor alive to reap it.
@@ -98,6 +101,7 @@ def run(directory):
 
 
 def main():
+    """Prepare a new replay session or start an existing one from the command line."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, nargs="?")
     parser.add_argument("--run", action="store_true")

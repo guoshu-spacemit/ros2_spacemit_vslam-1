@@ -1,3 +1,7 @@
+/**
+ * @file async_lifecycle_node.h
+ * @brief Coordinate ROS lifecycle transitions after the node becomes ready.
+ */
 #ifndef ASYNC_LIFECYCLE_NODE_H
 #define ASYNC_LIFECYCLE_NODE_H
 
@@ -11,7 +15,7 @@ namespace rclcpp
 {
 class SubscriptionBase;
 class TimerBase;
-} // namespace rclcpp
+}  // namespace rclcpp
 
 namespace common::lifecycle
 {
@@ -31,7 +35,7 @@ public:
 
 protected:
     /// Cancel pending automatic startup before spinning or from the default callback group.
-    void cancel_autostart();
+    void CancelAutostart();
 
 private:
     void RunAutostart();
@@ -43,6 +47,6 @@ private:
     std::shared_ptr<rclcpp::SubscriptionBase> ready_subscription_;
 };
 
-} // namespace common::lifecycle
+}  // namespace common::lifecycle
 
-#endif // ASYNC_LIFECYCLE_NODE_H
+#endif  // ASYNC_LIFECYCLE_NODE_H

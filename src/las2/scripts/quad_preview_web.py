@@ -46,6 +46,7 @@ for(const [key,label] of names){
 
 
 def main():
+    """Serve the preview page and latest JPEG files from the selected directory."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', default='/dev/shm/quad_preview')
     parser.add_argument('--bind', default='0.0.0.0')
@@ -68,11 +69,14 @@ def main():
     root = Path(args.directory)
 
     class Handler(BaseHTTPRequestHandler):
+        """Serve preview requests without starting camera capture or inference."""
         def setup(self):
+            """Initialize the connection and set a bounded socket timeout."""
             super().setup()
             self.connection.settimeout(2)
 
         def do_GET(self):
+            """Return the preview page, metadata or a camera JPEG for a supported URL."""
             route = urlsplit(self.path).path
             content_type = 'text/html; charset=utf-8'
             frame_stamp = None
@@ -107,6 +111,7 @@ def main():
             self.wfile.write(data)
 
         def log_message(self, *_args):
+            """Suppress the standard per-request log for repeated preview refreshes."""
             pass
 
     with ThreadingHTTPServer((args.bind, args.port), Handler) as server:

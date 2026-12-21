@@ -24,17 +24,20 @@ class PipelineStatus:
     """Session-local status, retained even if systemd collects the unit."""
 
     def __init__(self, path):
+        """Track child process starts and failures for the given session status path."""
         self.path = Path(path)
         self.failed = False
         self.started = set()
 
     def write(self, state, **details):
+        """Replace the status file with a timestamped pipeline state and event details."""
         record = {"state": state, "time_unix": time.time(), **details}
         temporary = self.path.with_name(self.path.name + ".new")
         temporary.write_text(json.dumps(record, indent=2) + "\n")
         os.replace(temporary, self.path)
 
     def on_exit(self, event, context):
+        """Request shutdown on the first unexpected exit of a supervised process."""
         if context.is_shutdown or self.failed:
             return []
         self.failed = True
@@ -47,10 +50,12 @@ class PipelineStatus:
         return [EmitEvent(event=Shutdown(reason=reason))]
 
     def on_start(self, event, context):
+        """Record the started process so completion can be distinguished from spawn failure."""
         self.started.add(event.action)
         return []
 
     def on_complete(self, event, context):
+        """Report completion without a matching process start as a launch failure."""
         # Humble logs spawn failures but emits no ProcessExited for them.
         if context.is_shutdown or self.failed or event.action in self.started:
             return []
@@ -64,6 +69,7 @@ class PipelineStatus:
 
 
 def main():
+    """Run the supervised launch and return a failure code for unexpected exits."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--status-file", required=True)
     parser.add_argument("launch_file", type=Path)

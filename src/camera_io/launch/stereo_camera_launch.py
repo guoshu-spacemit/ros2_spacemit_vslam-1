@@ -11,6 +11,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
+    """Return the stereo camera launch arguments and the configured publisher."""
     default_config = os.path.join(
         get_package_share_directory("camera_io"),
         "config",
@@ -21,6 +22,12 @@ def generate_launch_description():
             "config_file",
             default_value=default_config,
             description="Camera bridge JSON configuration",
+        ),
+        DeclareLaunchArgument(
+            "left_eye_side",
+            default_value="config",
+            choices=["config", "left", "right"],
+            description="Physical left eye in the raw frame. Use config for JSON crop order.",
         ),
         DeclareLaunchArgument(
             "input_file",
@@ -45,6 +52,9 @@ def generate_launch_description():
             output="screen",
             parameters=[{
                 "config_file": LaunchConfiguration("config_file"),
+                "left_eye_side": ParameterValue(
+                    LaunchConfiguration("left_eye_side"), value_type=str
+                ),
                 "input_file": LaunchConfiguration("input_file"),
                 "device": LaunchConfiguration("device"),
                 "width": ParameterValue(

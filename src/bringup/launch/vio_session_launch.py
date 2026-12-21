@@ -58,7 +58,7 @@ def generate_launch_description():
     session = json.loads((directory / "session.json").read_text())
     options = json.loads((directory / "launch-options.json").read_text())
     main_launch = (Path(get_package_share_directory("bringup")) /
-                   "launch/vio_las2_esdf_launch.py")
+                   "launch/vio_las2_mapping_launch.py")
     parameters = validate_options(options, main_launch)
     (directory / "vio_parameters.yaml").write_text(yaml.safe_dump(parameters))
     actions = []

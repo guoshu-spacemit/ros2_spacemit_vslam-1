@@ -35,6 +35,7 @@ struct VbLease
     U64 token = 0;
     S32 fd = -1;
     void* data = nullptr;
+
     ~VbLease()
     {
         if (token)
@@ -42,20 +43,23 @@ struct VbLease
         if (handle)
             (void)VB_ReleaseBuffer(handle);
     }
-    void import(U64 source)
+
+    void Import(U64 source)
     {
         if (!source || VB_Import(source, &handle) || !handle || VB_GetDmaBufFd(handle, &fd) ||
             fd < 0)
             throw std::runtime_error("VB input import failed");
     }
-    void allocate(UL pool)
+
+    void Allocate(UL pool)
     {
         handle = VB_GetBuffer(pool, 0);
         if (!handle || VB_GetDmaBufFd(handle, &fd) || fd < 0 || VB_GetVirAddr(handle, &data) ||
             !data)
             throw std::runtime_error("VB output allocation failed");
     }
-    void export_frame(UL pool, int width, int height, int stride, const Input& source)
+
+    void ExportFrame(UL pool, int width, int height, int stride, const Input& source)
     {
         VideoFrameInfo info{};
         info.eFrameType = FRAME_TYPE_COMMON;
@@ -78,12 +82,14 @@ struct VbLease
             throw std::runtime_error("VB output export failed");
     }
 };
+
 struct InputWork
 {
     Input descriptor;
     VbLease lease;
     Clock::time_point received;
 };
+
 struct PreparedWork
 {
     Clock::time_point prepared_at;
@@ -91,6 +97,7 @@ struct PreparedWork
     las2::PreparedStereoFrame lease;
     Clock::time_point received;
 };
+
 struct OutputWork
 {
     VbLease depth, rgb;
@@ -145,15 +152,15 @@ public:
                 throw std::runtime_error(stereo_->last_error());
             if (!stereo_->depth_camera_calibration(calibration_))
                 throw std::runtime_error("missing depth calibration");
-            depth_pool_ = create_pool(calibration_.width * calibration_.height * 4);
-            rgb_pool_ = create_pool(calibration_.width * calibration_.height * 3);
+            depth_pool_ = CreatePool(calibration_.width * calibration_.height * 4);
+            rgb_pool_ = CreatePool(calibration_.width * calibration_.height * 3);
             if (!stereo_->warmup(warmup))
                 throw std::runtime_error(stereo_->last_error());
             output_ = create_publisher<Output>(output_topic, rclcpp::SensorDataQoS().keep_last(2));
             input_ = create_subscription<Input>(input_topic, rclcpp::SensorDataQoS().keep_last(1),
-                [this](Input::ConstSharedPtr frame) { receive(*frame); });
-            prepare_thread_ = std::thread([this] { prepare_loop(); });
-            infer_thread_ = std::thread([this] { infer_loop(); });
+                [this](Input::ConstSharedPtr frame) { Receive(*frame); });
+            prepare_thread_ = std::thread([this] { PrepareLoop(); });
+            infer_thread_ = std::thread([this] { InferLoop(); });
             ready_ = create_publisher<std_msgs::msg::Bool>(
                 ready_topic, rclcpp::QoS(1).reliable().transient_local());
             std_msgs::msg::Bool ready;
@@ -165,14 +172,15 @@ public:
         }
         catch (...)
         {
-            shutdown();
+            Shutdown();
             throw;
         }
     }
-    ~PipelineNode() override { shutdown(); }
+
+    ~PipelineNode() override { Shutdown(); }
 
 private:
-    UL create_pool(int bytes)
+    UL CreatePool(int bytes)
     {
         VbPoolCfg config{};
         config.u32BufSize = bytes;
@@ -184,7 +192,8 @@ private:
             throw std::runtime_error("VB_CreatePool failed");
         return pool;
     }
-    void receive(const Input& frame)
+
+    void Receive(const Input& frame)
     {
         if (stop_)
             return;
@@ -209,7 +218,7 @@ private:
             if (input_age > 0)
                 input_age_ns_ += input_age;
             const auto callback_begin = Clock::now();
-            work->lease.import(frame.token);
+            work->lease.Import(frame.token);
             const auto imported = Clock::now();
             import_ns_ +=
                 std::chrono::duration_cast<std::chrono::nanoseconds>(imported - callback_begin)
@@ -231,7 +240,8 @@ private:
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "%s", e.what());
         }
     }
-    void prepare_loop()
+
+    void PrepareLoop()
     {
         while (true)
         {
@@ -270,7 +280,7 @@ private:
                 output->lease = stereo_->prepare(frame);
                 output->prepared_at = Clock::now();
                 ++prepare_count_;
-                input.reset(); // GPU completed: release decoder VB before inference.
+                input.reset();  // GPU completed: release decoder VB before inference.
                 if (!output->lease)
                 {
                     ++dropped_;
@@ -293,7 +303,8 @@ private:
             }
         }
     }
-    void infer_loop()
+
+    void InferLoop()
     {
         auto epoch = Clock::now();
         std::uint64_t count = 0;
@@ -320,8 +331,8 @@ private:
                 while (exports_.size() >= static_cast<std::size_t>(export_limit_))
                     exports_.pop_front();
                 auto output = std::make_unique<OutputWork>();
-                output->depth.allocate(depth_pool_);
-                output->rgb.allocate(rgb_pool_);
+                output->depth.Allocate(depth_pool_);
+                output->rgb.Allocate(rgb_pool_);
                 const int width = calibration_.width, height = calibration_.height;
                 las2::StereoOutputTarget target;
                 target.depth_fd = output->depth.fd;
@@ -333,8 +344,8 @@ private:
                 target.depth_size = width * height * 4;
                 target.rgb_size = width * height * 3;
                 const auto result = stereo_->infer_prepared(work->lease, target);
-                output->depth.export_frame(depth_pool_, width, height, width * 4, work->descriptor);
-                output->rgb.export_frame(rgb_pool_, width, height, width * 3, work->descriptor);
+                output->depth.ExportFrame(depth_pool_, width, height, width * 4, work->descriptor);
+                output->rgb.ExportFrame(rgb_pool_, width, height, width * 3, work->descriptor);
                 Output message;
                 message.header = work->descriptor.header;
                 message.version = 2;
@@ -414,7 +425,8 @@ private:
             cv_.notify_all();
         }
     }
-    void shutdown()
+
+    void Shutdown()
     {
         stop_ = true;
         cv_.notify_all();
@@ -447,6 +459,7 @@ private:
             sys_ready_ = false;
         }
     }
+
     las2::ExternalStereoInputConfig config_;
     las2::DepthCameraCalibration calibration_;
     std::unique_ptr<las2::ExternalStereo> stereo_;
@@ -468,7 +481,7 @@ private:
     rclcpp::Publisher<Output>::SharedPtr output_;
     rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr ready_;
 };
-} // namespace las2
+}  // namespace las2
 
 int main(int argc, char** argv)
 {

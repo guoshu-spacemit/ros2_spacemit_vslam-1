@@ -9,9 +9,9 @@
 namespace camera_sdk::detail
 {
 
-inline void validate_decoder_input_pool(const DecoderInputPoolConfig& config)
+inline void ValidateDecoderInputPool(const DecoderInputPoolConfig& config)
 {
-    config.validate();
+    config.Validate();
 #ifndef CAMERA_SDK_MPP_HAS_INPUT_POOL
     if (config.enabled)
     {
@@ -22,9 +22,9 @@ inline void validate_decoder_input_pool(const DecoderInputPoolConfig& config)
 #endif
 }
 
-inline void set_decoder_input_mode(VdecChnAttr& attr, const DecoderInputPoolConfig& config)
+inline void SetDecoderInputMode(VdecChnAttr& attr, const DecoderInputPoolConfig& config)
 {
-    validate_decoder_input_pool(config);
+    ValidateDecoderInputPool(config);
 #ifdef CAMERA_SDK_MPP_HAS_INPUT_POOL
     attr.bEnableInputDmaBuf = config.enabled;
 #else
@@ -32,10 +32,10 @@ inline void set_decoder_input_mode(VdecChnAttr& attr, const DecoderInputPoolConf
 #endif
 }
 
-inline int configure_decoder_input_pool(
+inline int ConfigureDecoderInputPool(
     const MppNode& source, const MppNode& sink, const DecoderInputPoolConfig& config)
 {
-    validate_decoder_input_pool(config);
+    ValidateDecoderInputPool(config);
 #ifdef CAMERA_SDK_MPP_HAS_INPUT_POOL
     if (config.enabled)
     {
@@ -48,6 +48,6 @@ inline int configure_decoder_input_pool(
     return 0;
 }
 
-} // namespace camera_sdk::detail
+}  // namespace camera_sdk::detail
 
-#endif // MPP_DECODER_INPUT_POOL_H
+#endif  // MPP_DECODER_INPUT_POOL_H

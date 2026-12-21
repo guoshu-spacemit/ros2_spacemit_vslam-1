@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Same runtime overrides as run_headless_esdf_rtsp.sh; dedicated recording profile.
+# Same runtime overrides as run_headless_mapping_rtsp.sh; dedicated recording profile.
 set -euo pipefail
 SCRIPT_DIR=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 export SPACEMIT_ROBOT_RUN_DIR=${SPACEMIT_ROBOT_RUN_DIR:-/tmp/vio_record}
@@ -8,7 +8,7 @@ export SPACEMIT_ROBOT_ENABLE_RTSP=false SPACEMIT_ROBOT_ENABLE_ESDF_RTSP=false
 export SPACEMIT_ROBOT_PUBLISH_LAS2_PREVIEW=false
 
 if [[ ${1:-} == --stop || ${1:-} == --status ]]; then
-    exec "${SCRIPT_DIR}/run_headless_esdf_rtsp.sh" "$@"
+    exec "${SCRIPT_DIR}/run_headless_mapping_rtsp.sh" "$@"
 fi
 
 if [[ -z ${SPACEMIT_ROBOT_RECORD_SESSION_DIR:-} ]]; then
@@ -21,4 +21,4 @@ if [[ -z ${SPACEMIT_ROBOT_RECORD_SESSION_DIR:-} ]]; then
     SPACEMIT_ROBOT_RECORD_SESSION_DIR="${RECORD_OUTPUT_DIR}/${RECORDING_NAME}"
 fi
 export SPACEMIT_ROBOT_RECORD_SESSION_DIR
-exec "${SCRIPT_DIR}/run_headless_esdf_rtsp.sh" "$@"
+exec "${SCRIPT_DIR}/run_headless_mapping_rtsp.sh" "$@"

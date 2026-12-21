@@ -1,4 +1,8 @@
-// Native camera capture and frame-lease interfaces.
+/**
+ * @file camera.h
+ * @brief Native camera capture and frame-lease interfaces.
+ * SPDX-License-Identifier: Apache-2.0
+ */
 // Preserve the namespace-qualified SDK guard across consumer include trees.
 // NOLINTNEXTLINE(build/header_guard)
 #ifndef SPACEMIT_CAMERA_CAMERA_H_
@@ -16,18 +20,28 @@
 namespace camera_sdk
 {
 
+/// Pixel layout delivered by Frame::GetImage() after any required decoding.
 enum class PixelFormat
 {
-    yuyv422,
-    nv12,
+    kYuyv422,
+    kNv12,
+    // Source compatibility for existing camera configurations.
+    yuyv422 = kYuyv422,
+    nv12 = kNv12
 };
 
+/// UVC transport format. MJPEG is decoded to NV12 before delivery.
 enum class CaptureFormat
 {
-    yuyv422,
-    mjpeg,
+    kYuyv422,
+    kMjpeg,
+    // Source compatibility for existing camera configurations.
+    yuyv422 = kYuyv422,
+    mjpeg = kMjpeg
 };
 
+/// Requested capture mode. Dimensions and metadata_width are in pixels, fps in frames/s.
+/// queue_depth controls capture buffers separately from the compressed input pool.
 struct CameraConfig
 {
     std::string device = "/dev/video9";
@@ -37,10 +51,12 @@ struct CameraConfig
     std::uint32_t metadata_width = 160;
     std::uint32_t queue_depth = 12;
     int mpp_device_id = 0;
-    CaptureFormat capture_format = CaptureFormat::yuyv422;
+    CaptureFormat capture_format = CaptureFormat::kYuyv422;
     DecoderInputPoolConfig decoder_input_pool;
 };
 
+/// Read-only image descriptor borrowed from a Frame. Size and row stride are in bytes.
+/// The data pointer and DMA-BUF descriptor share the frame lease. Never close dma_fd.
 struct ImageView
 {
     int dma_fd = -1;
@@ -49,7 +65,7 @@ struct ImageView
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::size_t stride = 0;
-    PixelFormat format = PixelFormat::yuyv422;
+    PixelFormat format = PixelFormat::kYuyv422;
 
     // The metadata region begins at metadata_x. The packed stereo ROI starts
     // at stereo_x and spans stereo_width pixels within the same DMA-BUF.
@@ -62,7 +78,7 @@ namespace detail
 {
 struct FrameState;
 struct CameraState;
-} // namespace detail
+}  // namespace detail
 
 // Owns a capture buffer lease. The SDK releases the buffer with the lease.
 // Keep the lease alive while using its borrowed references, pixels or DMA-BUF
@@ -70,6 +86,7 @@ struct CameraState;
 class Frame
 {
 public:
+    /// Create an empty lease. Moving a frame transfers its buffer to the destination.
     Frame() noexcept;
     ~Frame();
     Frame(Frame&&) noexcept;
@@ -77,13 +94,17 @@ public:
     Frame(const Frame&) = delete;
     Frame& operator=(const Frame&) = delete;
 
-    // Reports whether the frame owns a capture buffer.
+    /// Return true while this frame owns a capture buffer, even if metadata is invalid.
     explicit operator bool() const noexcept;
-    // Borrowed image view. Throws std::logic_error if the frame is empty.
+    /// Borrow the full image, including metadata columns. An empty frame throws std::logic_error.
+    const ImageView& GetImage() const;
+    /// Compatibility entry point for existing camera consumers. Use GetImage().
     const ImageView& image() const;
-    // Borrowed metadata. Invalid decoding or clock extension leaves valid false.
-    // Check valid before using timestamps or IMU samples.
-    // Throws std::logic_error if the frame is empty.
+
+    /// Borrow the decoded metadata. Check valid before using the extended microsecond timestamps
+    /// and check each IMU sample separately. An empty frame throws std::logic_error.
+    const EmbeddedMetadata& GetMetadata() const;
+    /// Compatibility entry point for existing camera consumers. Use GetMetadata().
     const EmbeddedMetadata& metadata() const;
 
 private:
@@ -92,9 +113,15 @@ private:
     std::unique_ptr<detail::FrameState> state_;
 };
 
+/// Capture stereo images and embedded IMU samples. Release frames promptly so the device
+/// can reuse buffers. A frame retains the capture state even if the camera is destroyed.
 class Camera
 {
 public:
+    /// Open the configured MPP device and start capture.
+    /// @param config Width must exceed metadata_width. Height must be at least 763 pixels.
+    /// @throws std::invalid_argument for invalid geometry or an incompatible decoder pool.
+    /// @throws std::runtime_error if MPP is unavailable or device setup fails.
     explicit Camera(CameraConfig config = {});
     ~Camera();
     Camera(Camera&&) noexcept;
@@ -102,17 +129,25 @@ public:
     Camera(const Camera&) = delete;
     Camera& operator=(const Camera&) = delete;
 
-    // Waits for capture using the timeout in milliseconds. Calls on the same
-    // camera serialize. Throws std::logic_error on a moved-from camera and
-    // std::runtime_error on a capture error or if the MPP backend is disabled.
+    /// Acquire one frame. Calls on the same camera serialize.
+    /// @param timeout_ms Wait time in milliseconds passed to the MPP capture or decode backend.
+    /// @return An owning frame lease. A metadata error leaves the pixels accessible.
+    /// @throws std::logic_error on a moved-from camera.
+    /// @throws std::runtime_error on backend errors, including a reported capture timeout.
+    Frame GetFrame(int timeout_ms = 1000);
+    /// Compatibility entry point for existing camera consumers. Use GetFrame().
     Frame get_frame(int timeout_ms = 1000);
-    // Borrowed configuration. Throws std::logic_error on a moved-from camera.
+
+    /// Borrow the configuration while the camera is alive. A moved-from camera throws
+    /// std::logic_error.
+    const CameraConfig& GetConfig() const;
+    /// Compatibility entry point for existing camera consumers. Use GetConfig().
     const CameraConfig& config() const;
 
 private:
     std::shared_ptr<detail::CameraState> state_;
 };
 
-} // namespace camera_sdk
+}  // namespace camera_sdk
 
-#endif // SPACEMIT_CAMERA_CAMERA_H_
+#endif  // SPACEMIT_CAMERA_CAMERA_H_

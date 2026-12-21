@@ -14,11 +14,11 @@ namespace camera_sdk::detail
 
 inline constexpr std::uint64_t kTimestampWrapUs = std::uint64_t{1} << 32;
 
-inline std::optional<std::uint64_t> unwrap_near(std::uint64_t reference, std::uint32_t raw) noexcept
+inline std::optional<std::uint64_t> UnwrapNear(std::uint64_t reference, std::uint32_t raw) noexcept
 {
-    constexpr std::uint64_t half = kTimestampWrapUs >> 1;
+    constexpr std::uint64_t kHalf = kTimestampWrapUs >> 1;
     std::uint64_t value = (reference & ~(kTimestampWrapUs - 1)) | raw;
-    if (value > reference && value - reference > half)
+    if (value > reference && value - reference > kHalf)
     {
         if (value < kTimestampWrapUs)
         {
@@ -26,7 +26,7 @@ inline std::optional<std::uint64_t> unwrap_near(std::uint64_t reference, std::ui
         }
         value -= kTimestampWrapUs;
     }
-    else if (reference > value && reference - value > half)
+    else if (reference > value && reference - value > kHalf)
     {
         if (value > std::numeric_limits<std::uint64_t>::max() - kTimestampWrapUs)
         {
@@ -38,19 +38,19 @@ inline std::optional<std::uint64_t> unwrap_near(std::uint64_t reference, std::ui
 }
 
 // Validate the whole frame before writing any extended timestamps.
-inline bool unwrap_metadata_timestamps(
+inline bool UnwrapMetadataTimestamps(
     EmbeddedMetadata& metadata, std::uint64_t last_timestamp, bool have_timestamp) noexcept
 {
     // Reserve an earlier cycle for samples captured just before the first frame's wrap.
     const auto exposure_end = have_timestamp
-        ? unwrap_near(last_timestamp, metadata.exposure_end_raw_us)
+        ? UnwrapNear(last_timestamp, metadata.exposure_end_raw_us)
         : std::optional<std::uint64_t>{kTimestampWrapUs + metadata.exposure_end_raw_us};
     if (!exposure_end || (have_timestamp && *exposure_end <= last_timestamp) ||
         metadata.imu_count > metadata.imu.size())
     {
         return false;
     }
-    const auto exposure_start = unwrap_near(*exposure_end, metadata.exposure_start_raw_us);
+    const auto exposure_start = UnwrapNear(*exposure_end, metadata.exposure_start_raw_us);
     if (!exposure_start || *exposure_start > *exposure_end)
     {
         return false;
@@ -59,7 +59,7 @@ inline bool unwrap_metadata_timestamps(
     std::array<std::uint64_t, kMaxImuSamples> imu_timestamps{};
     for (std::size_t index = 0; index < metadata.imu_count; ++index)
     {
-        const auto timestamp = unwrap_near(*exposure_end, metadata.imu[index].timestamp_raw_us);
+        const auto timestamp = UnwrapNear(*exposure_end, metadata.imu[index].timestamp_raw_us);
         if (!timestamp)
         {
             return false;
@@ -75,6 +75,6 @@ inline bool unwrap_metadata_timestamps(
     return true;
 }
 
-} // namespace camera_sdk::detail
+}  // namespace camera_sdk::detail
 
-#endif // TIMESTAMP_UNWRAP_H
+#endif  // TIMESTAMP_UNWRAP_H

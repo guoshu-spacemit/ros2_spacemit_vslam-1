@@ -3,7 +3,7 @@
   <name>las2</name>
   <version>0.1.0</version>
   <description>Asynchronous MPP DMA-BUF to LAS2 stereo-depth ROS 2 node.</description>
-  <maintainer email="guoshu@example.com">guoshu</maintainer>
+  <maintainer email="robot_team@spacemit.com">robot_team</maintainer>
   <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>

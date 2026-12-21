@@ -1,5 +1,10 @@
+/**
+ * @file observation_settings.h
+ * @brief Validate the depth configuration used for localization observations.
+ */
 #ifndef OBSERVATION_SETTINGS_H
 #define OBSERVATION_SETTINGS_H
+
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -9,7 +14,7 @@ namespace vio
 
 // Optional minimum camera-forward observation depth, in metres.
 // Zero delegates the threshold to the selected localization implementation.
-inline float validate_minimum_observation_depth(double min_depth_m)
+inline float ValidateMinimumObservationDepth(double min_depth_m)
 {
     if (!std::isfinite(min_depth_m) || min_depth_m < 0.0 ||
         min_depth_m > std::numeric_limits<float>::max())
@@ -30,6 +35,6 @@ inline float validate_minimum_observation_depth(double min_depth_m)
     return threshold;
 }
 
-} // namespace vio
+}  // namespace vio
 
-#endif // OBSERVATION_SETTINGS_H
+#endif  // OBSERVATION_SETTINGS_H

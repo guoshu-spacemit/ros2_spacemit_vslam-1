@@ -1,5 +1,10 @@
+/**
+ * @file camera_info.h
+ * @brief Convert stereo calibration into ROS camera information.
+ */
 #ifndef CAMERA_INFO_H
 #define CAMERA_INFO_H
+
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <std_msgs/msg/header.hpp>
 
@@ -17,8 +22,8 @@ namespace camera_io
 /// message scales intrinsics from the calibration resolution, copies distortion,
 /// and leaves stereo extrinsics to TF. Throws std::invalid_argument for invalid
 /// geometry or intrinsics and for unsupported camera or distortion models.
-sensor_msgs::msg::CameraInfo make_camera_info(const camera_sdk::KalibrCamera& camera,
+sensor_msgs::msg::CameraInfo MakeCameraInfo(const camera_sdk::KalibrCamera& camera,
     const std_msgs::msg::Header& header, std::uint32_t width, std::uint32_t height);
-} // namespace camera_io
+}  // namespace camera_io
 
-#endif // CAMERA_INFO_H
+#endif  // CAMERA_INFO_H

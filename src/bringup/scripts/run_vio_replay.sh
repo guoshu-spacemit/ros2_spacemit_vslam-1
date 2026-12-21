@@ -5,39 +5,39 @@ if [[ $# -lt 2 ]]; then
     echo "Usage: $0 RECORDING_DIRECTORY NEW_OUTPUT_DIRECTORY [name:=value ...]" >&2
     exit 2
 fi
-session_dir=$(realpath -e -- "$1")
-output_dir=$(realpath -m -- "$2")
+SESSION_DIR=$(realpath -e -- "$1")
+RUN_OUTPUT_DIR=$(realpath -m -- "$2")
 shift 2
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=/dev/null
-source "$script_dir/sdk_paths.sh"
-workspace_root=${SPACEMIT_ROBOT_WORKSPACE_ROOT:-$(spacemit_robot_default_workspace "$script_dir")}
-spacemit_robot_sdk_paths "$workspace_root"
+source "$SCRIPT_DIR/sdk_paths.sh"
+WORKSPACE_ROOT=${SPACEMIT_ROBOT_WORKSPACE_ROOT:-$(spacemit_robot_default_workspace "$SCRIPT_DIR")}
+spacemit_robot_sdk_paths "$WORKSPACE_ROOT"
 # This setup file is selected by the deployment, outside the source tree.
 # shellcheck source=/dev/null
 source "${ROS_SETUP:-/opt/ros/humble/setup.bash}"
 # shellcheck source=/dev/null
 source "$SPACEMIT_ROBOT_WORKSPACE_SETUP"
 set -u
-export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-1}
-mpp_dir=${MPP_LIBRARY_DIR:-${SPACEMIT_ROBOT_SDK_PREFIX}/lib}
-vio_dir=${SPACEMIT_VSLAM_LIBRARY_DIR:-${SPACEMIT_ROBOT_SDK_PREFIX}/lib}
-export LD_LIBRARY_PATH="${mpp_dir}:${vio_dir}:${SPACEMIT_ROBOT_SDK_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
+export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
+MPP_DIR=${MPP_LIBRARY_DIR:-${SPACEMIT_ROBOT_SDK_PREFIX}/lib}
+VIO_DIR=${SPACEMIT_VSLAM_LIBRARY_DIR:-${SPACEMIT_ROBOT_SDK_PREFIX}/lib}
+export LD_LIBRARY_PATH="${MPP_DIR}:${VIO_DIR}:${SPACEMIT_ROBOT_SDK_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
 unset LD_PRELOAD
-if [[ -e "$output_dir" || -e "${output_dir}.launch.log" ]]; then
-    echo "Replay output/log already exists: $output_dir" >&2
+if [[ -e "$RUN_OUTPUT_DIR" || -e "${RUN_OUTPUT_DIR}.launch.log" ]]; then
+    echo "Replay output/log already exists: $RUN_OUTPUT_DIR" >&2
     exit 2
 fi
-mkdir -p -- "$(dirname -- "$output_dir")"
-input_check_options=(--allow-legacy-video-summary)
-ros2 run bringup check_vio_recording.py "$session_dir" "${input_check_options[@]}"
+mkdir -p -- "$(dirname -- "$RUN_OUTPUT_DIR")"
+INPUT_CHECK_OPTIONS=(--allow-legacy-video-summary)
+ros2 run bringup check_vio_recording.py "$SESSION_DIR" "${INPUT_CHECK_OPTIONS[@]}"
 set +e
 ros2 launch bringup vio_replay_launch.py \
-    session_directory:="$session_dir" output_directory:="$output_dir" \
-    camera_ld_preload:="${mpp_dir}/libmpp.so.1" "$@" 2>&1 | tee "${output_dir}.launch.log"
-pipeline_status=("${PIPESTATUS[@]}")
+    session_directory:="$SESSION_DIR" output_directory:="$RUN_OUTPUT_DIR" \
+    camera_ld_preload:="${SPACEMIT_MPP_LIBRARY}" "$@" 2>&1 | tee "${RUN_OUTPUT_DIR}.launch.log"
+PIPELINE_STATUS=("${PIPESTATUS[@]}")
 set -e
-[[ ! -d "$output_dir" ]] || mv -- "${output_dir}.launch.log" "$output_dir/launch.log"
-[[ ${pipeline_status[0]} -eq 0 ]] || exit "${pipeline_status[0]}"
-[[ ${pipeline_status[1]} -eq 0 ]] || exit "${pipeline_status[1]}"
-exec ros2 run bringup check_vio_replay.py "$session_dir" "$output_dir"
+[[ ! -d "$RUN_OUTPUT_DIR" ]] || mv -- "${RUN_OUTPUT_DIR}.launch.log" "$RUN_OUTPUT_DIR/launch.log"
+[[ ${PIPELINE_STATUS[0]} -eq 0 ]] || exit "${PIPELINE_STATUS[0]}"
+[[ ${PIPELINE_STATUS[1]} -eq 0 ]] || exit "${PIPELINE_STATUS[1]}"
+exec ros2 run bringup check_vio_replay.py "$SESSION_DIR" "$RUN_OUTPUT_DIR"

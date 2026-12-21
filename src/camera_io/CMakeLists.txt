@@ -18,7 +18,7 @@ find_package(nav_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(mpp_msgs REQUIRED)
 find_package(common REQUIRED)
-include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/RobotSDK.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/robot_sdk.cmake")
 include(cmake/imu_dds_compatibility.cmake)
 spacemit_find_mpp()
 
@@ -65,6 +65,7 @@ add_library(camera_mpp_component SHARED
   src/camera/camera_mpp_publisher.cpp
   src/camera/camera_mpp_config.cpp
   src/camera/camera_mpp_capture.cpp
+  src/camera/stereo_frame_layout.cpp
   src/camera/camera_mpp_frames.cpp)
 target_compile_options(camera_mpp_component PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(camera_mpp_component PRIVATE ${MPP_INCLUDE_DIRS})
@@ -110,4 +111,11 @@ install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME}
   PATTERN "__pycache__" EXCLUDE PATTERN "*.pyc" EXCLUDE)
 ament_export_targets(camera_io_targets HAS_LIBRARY_TARGET)
 ament_export_dependencies(spacemit_camera sensor_msgs std_msgs)
+if(BUILD_TESTING)
+    add_executable(stereo_frame_layout_test
+        test/stereo_frame_layout_test.cpp src/camera/stereo_frame_layout.cpp)
+    target_include_directories(stereo_frame_layout_test PRIVATE src/camera)
+    target_link_libraries(stereo_frame_layout_test PRIVATE spacemit_camera::camera)
+    add_test(NAME stereo_frame_layout COMMAND stereo_frame_layout_test)
+endif()
 ament_package()

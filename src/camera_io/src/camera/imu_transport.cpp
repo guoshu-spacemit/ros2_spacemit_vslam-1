@@ -29,4 +29,4 @@ sensor_msgs::msg::Imu ToRosImu(const my_sensor_msgs::msg::Imu& source)
     message.linear_acceleration_covariance = source.linear_acceleration_covariance();
     return message;
 }
-} // namespace camera_io::detail
+}  // namespace camera_io::detail

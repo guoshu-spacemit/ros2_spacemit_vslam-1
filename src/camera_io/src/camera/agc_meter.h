@@ -1,5 +1,10 @@
+/**
+ * @file agc_meter.h
+ * @brief Measure brightness within the configured camera regions.
+ */
 #ifndef AGC_METER_H
 #define AGC_METER_H
+
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -10,7 +15,7 @@ struct MeterResult
     double clipped = 0;
 };
 
-inline MeterResult measure_eye(const std::uint8_t* data, std::size_t size, unsigned stride,
+inline MeterResult MeasureEye(const std::uint8_t* data, std::size_t size, unsigned stride,
     unsigned image_width, unsigned height, unsigned metadata_width, unsigned eye)
 {
     if (!data || eye > 1 || image_width <= metadata_width || (image_width - metadata_width) % 2 ||
@@ -34,4 +39,4 @@ inline MeterResult measure_eye(const std::uint8_t* data, std::size_t size, unsig
     return {double(sum) / count, double(clipped) / count};
 }
 
-#endif // AGC_METER_H
+#endif  // AGC_METER_H

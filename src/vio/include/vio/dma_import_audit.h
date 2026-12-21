@@ -1,5 +1,10 @@
+/**
+ * @file dma_import_audit.h
+ * @brief Track imports and releases of shared DMA buffers.
+ */
 #ifndef DMA_IMPORT_AUDIT_H
 #define DMA_IMPORT_AUDIT_H
+
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -25,7 +30,7 @@ public:
     AuditedImportReference(std::uint64_t token, std::shared_ptr<DmaImportAudit> audit, Ops ops)
         : audit_(std::move(audit)), ops_(std::move(ops))
     {
-        if (!token || ops_.import(token, &handle_) != 0)
+        if (!token || ops_.Import(token, &handle_) != 0)
         {
             ++audit_->import_failures;
             throw std::runtime_error("VB_Import failed");
@@ -35,25 +40,29 @@ public:
         if (handle_ == Handle{})
         {
             ++audit_->map_errors;
-            close();
+            Close();
             throw std::runtime_error("VB_Import returned an invalid handle");
         }
     }
-    ~AuditedImportReference() { close(); }
+
+    ~AuditedImportReference() { Close(); }
+
     AuditedImportReference(const AuditedImportReference&) = delete;
     AuditedImportReference& operator=(const AuditedImportReference&) = delete;
-    Handle handle() const { return handle_; }
-    void close() noexcept
+
+    Handle GetHandle() const { return handle_; }
+
+    void Close() noexcept
     {
         if (!owned_)
             return;
         owned_ = false;
         ++audit_->release_calls;
-        const int result = ops_.release(handle_);
+        const int result = ops_.Release(handle_);
         if (result != 0)
         {
             ++audit_->release_failures;
-            ops_.release_error(result);
+            ops_.ReleaseError(result);
         }
     }
 
@@ -63,6 +72,6 @@ private:
     Handle handle_{};
     bool owned_{false};
 };
-} // namespace vio
+}  // namespace vio
 
-#endif // DMA_IMPORT_AUDIT_H
+#endif  // DMA_IMPORT_AUDIT_H

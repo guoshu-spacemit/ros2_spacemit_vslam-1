@@ -18,6 +18,7 @@ REQUIRED_FILES = {"camera.json", "camera.source.json", "profile.json",
 
 
 def unique_pairs(pairs):
+    """Build a dictionary or raise ValueError for repeated keys or non-string keys."""
     result = {}
     for key, value in pairs:
         if not isinstance(key, str) or key in result:
@@ -27,7 +28,9 @@ def unique_pairs(pairs):
 
 
 def load_json(data):
+    """Parse a JSON object with unique keys and reject non-finite constants."""
     def invalid_constant(value):
+        """Reject a non-finite constant encountered by the JSON decoder."""
         raise ValueError(f"Non-finite JSON constant: {value}")
 
     value = json.loads(data, object_pairs_hook=unique_pairs,
@@ -36,10 +39,12 @@ def load_json(data):
 
 
 class UniqueYamlLoader(yaml.SafeLoader):
+    """Load safe YAML values while enforcing unique string keys for every mapping."""
     pass
 
 
 def yaml_mapping(loader, node):
+    """Construct a nested YAML mapping without overwriting duplicate entries."""
     # Reject ambiguous duplicate keys rather than silently keeping the last one.
     return unique_pairs((loader.construct_object(key, deep=True),
                          loader.construct_object(value, deep=True))
@@ -51,6 +56,7 @@ UniqueYamlLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
 
 
 def load_yaml(data):
+    """Return the Kalibr mapping or raise ValueError for invalid YAML."""
     try:
         return mapping(yaml.load(data, Loader=UniqueYamlLoader), "Kalibr YAML root")
     except yaml.YAMLError as error:
@@ -58,12 +64,14 @@ def load_yaml(data):
 
 
 def mapping(value, field):
+    """Return a dictionary unchanged or raise ValueError naming the invalid field."""
     if not isinstance(value, dict):
         raise ValueError(f"{field} must be an object/mapping")
     return value
 
 
 def number(value, field, *, positive=False):
+    """Require a finite number and optionally reject zero and negative values."""
     if (type(value) not in (int, float) or not math.isfinite(value)
             or (positive and value <= 0)):
         raise ValueError(f"{field} must be finite" + (" and positive" if positive else ""))
@@ -71,6 +79,7 @@ def number(value, field, *, positive=False):
 
 
 def dimensions(value, field):
+    """Return two positive integer dimensions as a tuple or raise ValueError."""
     if (not isinstance(value, (list, tuple)) or len(value) != 2
             or any(type(item) is not int or item <= 0 for item in value)):
         raise ValueError(f"{field} must contain two positive integer dimensions")
@@ -78,6 +87,7 @@ def dimensions(value, field):
 
 
 def transform(value, field):
+    """Reject non-rigid 4×4 transforms, including reflections and non-finite entries."""
     if (not isinstance(value, list) or len(value) != 4
             or any(not isinstance(row, list) or len(row) != 4 for row in value)):
         raise ValueError(f"{field} must be a 4x4 rigid transform")
@@ -168,6 +178,7 @@ def validate(camera, calibration_data, imu_data, *, use_imu):
 
 
 def write_manifest(directory, *, use_imu, calibration_source):
+    """Validate the snapshot and record calibration metadata and file hashes on disk."""
     directory = Path(directory)
     files = REQUIRED_FILES | ({"imu.yaml"} if (directory / "imu.yaml").is_file() else set())
     metadata = validate(load_json((directory / "camera.json").read_bytes()),
@@ -190,7 +201,9 @@ def verify_snapshot(directory):
     path = directory / MANIFEST
     if not path.exists() and not path.is_symlink():
         session_path = directory / "session.json"
-        if session_path.is_file() and load_json(session_path.read_bytes()).get("calibration_manifest"):
+        if session_path.is_file() and load_json(session_path.read_bytes()).get(
+            "calibration_manifest"
+        ):
             raise ValueError(f"Required {MANIFEST} disappeared from the session")
         return False
     if path.is_symlink() or not path.is_file():

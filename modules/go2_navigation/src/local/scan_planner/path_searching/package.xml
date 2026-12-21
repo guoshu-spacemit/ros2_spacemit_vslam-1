@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<!--
+    SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
+    Updated package license declarations.
+    2026-12-21: Updated the SDK maintainer.
+-->
+<package format="3">
+  <name>path_searching</name>
+  <version>0.1.0</version>
+  <description>Dynamic A-star path search for SCAN-Planner.</description>
+  <maintainer email="robot_team@spacemit.com">robot_team</maintainer>
+  <license>Apache-2.0</license>
+  <license>GPL-3.0-only</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>eigen</depend>
+  <depend>plan_env</depend>
+  <depend>rclcpp</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

@@ -1,5 +1,10 @@
+/**
+ * @file prediction_history.h
+ * @brief Retain timestamped pose predictions for stereo tracking.
+ */
 #ifndef PREDICTION_HISTORY_H
 #define PREDICTION_HISTORY_H
+
 #include <cstdint>
 #include <limits>
 
@@ -11,12 +16,12 @@ namespace vio
 class PredictionHistory
 {
 public:
-    void reset() { *this = {}; }
+    void Reset() { *this = {}; }
 
-    void update(std::int64_t stamp, bool predicted)
+    void Update(std::int64_t stamp, bool predicted)
     {
         if (initialized_ && stamp <= last_stamp_)
-            reset();
+            Reset();
         if (!predicted)
             count_ = 0;
         else
@@ -30,13 +35,14 @@ public:
         initialized_ = true;
     }
 
-    std::uint32_t count() const { return count_; }
-    float span_ms() const
+    std::uint32_t Count() const { return count_; }
+
+    float SpanMs() const
     {
         return count_ == 0 ? 0.0F
-            : static_cast<float>((static_cast<std::uint64_t>(last_stamp_) -
-                static_cast<std::uint64_t>(first_stamp_)) *
-                1e-6);
+                            : static_cast<float>((static_cast<std::uint64_t>(last_stamp_) -
+                                                    static_cast<std::uint64_t>(first_stamp_)) *
+                                1e-6);
     }
 
 private:
@@ -46,6 +52,6 @@ private:
     bool initialized_ = false;
 };
 
-} // namespace vio
+}  // namespace vio
 
-#endif // PREDICTION_HISTORY_H
+#endif  // PREDICTION_HISTORY_H

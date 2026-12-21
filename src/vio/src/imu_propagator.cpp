@@ -10,7 +10,7 @@
 namespace vio
 {
 
-void ImuPropagator::reset(std::int64_t timestamp_ns, const Eigen::Quaternionf& world_from_rig,
+void ImuPropagator::Reset(std::int64_t timestamp_ns, const Eigen::Quaternionf& world_from_rig,
     const Eigen::Vector3f& position, const Eigen::Vector3f& velocity,
     const Eigen::Vector3f& gravity_world, const Eigen::Vector3f& gyro_bias,
     const Eigen::Vector3f& accel_bias, const Eigen::Matrix3f& rig_from_imu)
@@ -26,7 +26,7 @@ void ImuPropagator::reset(std::int64_t timestamp_ns, const Eigen::Quaternionf& w
     valid_ = true;
 }
 
-bool ImuPropagator::integrate(const ImuSample& sample)
+bool ImuPropagator::Integrate(const ImuSample& sample)
 {
     if (!valid_ || sample.timestamp_ns <= timestamp_ns_)
     {
@@ -63,7 +63,7 @@ bool ImuPropagator::integrate(const ImuSample& sample)
     return true;
 }
 
-PropagatedState ImuPropagator::state() const
+PropagatedState ImuPropagator::GetState() const
 {
     PropagatedState result;
     result.valid = valid_;
@@ -74,4 +74,4 @@ PropagatedState ImuPropagator::state() const
     return result;
 }
 
-} // namespace vio
+}  // namespace vio

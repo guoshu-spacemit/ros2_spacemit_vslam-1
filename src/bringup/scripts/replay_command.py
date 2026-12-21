@@ -10,6 +10,7 @@ from std_msgs.msg import String
 
 
 def main():
+    """Send one replay command after a controller reports its current state."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("resume", "pause", "step"))
     args = parser.parse_args()
@@ -19,6 +20,7 @@ def main():
     state = {}
 
     def receive(message):
+        """Replace the cached controller state with the latest JSON snapshot."""
         state.clear()
         state.update(json.loads(message.data))
 

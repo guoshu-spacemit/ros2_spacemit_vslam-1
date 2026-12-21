@@ -1,5 +1,10 @@
+/**
+ * @file mjpeg_packet_reader.h
+ * @brief Read compressed JPEG packets without decoding them on the host.
+ */
 #ifndef MJPEG_PACKET_READER_H
 #define MJPEG_PACKET_READER_H
+
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -19,7 +24,7 @@ namespace camera_io
 {
 
 // Owns one compressed packet. Pixels are never decoded or modified on the CPU.
-// A returned view is valid until next() or destruction. PTS remains in the
+// A returned view is valid until Next() or destruction. PTS remains in the
 // original source clock; only its unit is converted to the MPP microseconds.
 class MjpegPacketReader
 {
@@ -41,8 +46,8 @@ public:
             packet_ = av_packet_alloc();
             if (!format_ || !packet_)
                 throw std::bad_alloc();
-            format_->interrupt_callback = {interrupt, this};
-            refresh_deadline();
+            format_->interrupt_callback = {Interrupt, this};
+            RefreshDeadline();
             // Explicit local MP4 demux only. No probe decoding, conversion,
             // network protocols, bitstream filter or recorder-side index.
             AVDictionary* options = nullptr;
@@ -51,7 +56,7 @@ public:
                 avformat_open_input(&format_, path.c_str(), av_find_input_format("mov"), &options);
             av_dict_free(&options);
             if (result < 0)
-                fail("open original MJPEG MP4", result);
+                Fail("open original MJPEG MP4", result);
             for (unsigned i = 0; i < format_->nb_streams; ++i)
             {
                 const auto* parameters = format_->streams[i]->codecpar;
@@ -73,37 +78,38 @@ public:
         }
         catch (...)
         {
-            close();
+            Close();
             throw;
         }
     }
 
-    ~MjpegPacketReader() { close(); }
+    ~MjpegPacketReader() { Close(); }
+
     MjpegPacketReader(const MjpegPacketReader&) = delete;
     MjpegPacketReader& operator=(const MjpegPacketReader&) = delete;
 
-    bool next(Packet* view)
+    bool Next(Packet* view)
     {
         if (!view)
             throw std::invalid_argument("null MJPEG packet view");
         *view = {};
         for (;;)
         {
-            if (is_cancelled())
+            if (IsCancelled())
                 throw std::runtime_error("MJPEG MP4 read cancelled");
             av_packet_unref(packet_);
-            refresh_deadline();
+            RefreshDeadline();
             const int result = av_read_frame(format_, packet_);
             if (result == AVERROR_EOF)
             {
                 if (format_->pb && format_->pb->error < 0 && format_->pb->error != AVERROR_EOF)
-                    fail("read original MJPEG MP4", format_->pb->error);
+                    Fail("read original MJPEG MP4", format_->pb->error);
                 if (expected_packets_ > 0 && packets_ != expected_packets_)
                     throw std::runtime_error("MP4 ended before declared video packet count");
                 return false;
             }
             if (result < 0)
-                fail("read original MJPEG packet", result);
+                Fail("read original MJPEG packet", result);
             if (packet_->stream_index != stream_index_)
                 continue;
             // Some original recordings use an mp4v sample tag for JPEG. Check
@@ -132,14 +138,14 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
 
-    bool is_cancelled() const { return cancelled_ && cancelled_(); }
+    bool IsCancelled() const { return cancelled_ && cancelled_(); }
 
-    static int interrupt(void* opaque) noexcept
+    static int Interrupt(void* opaque) noexcept
     {
         auto* self = static_cast<MjpegPacketReader*>(opaque);
         try
         {
-            return self->is_cancelled() || Clock::now() >= self->deadline_;
+            return self->IsCancelled() || Clock::now() >= self->deadline_;
         }
         catch (...)
         {
@@ -147,16 +153,16 @@ private:
         }
     }
 
-    void refresh_deadline() { deadline_ = Clock::now() + std::chrono::seconds(5); }
+    void RefreshDeadline() { deadline_ = Clock::now() + std::chrono::seconds(5); }
 
-    [[noreturn]] static void fail(const char* operation, int code)
+    [[noreturn]] static void Fail(const char* operation, int code)
     {
         char message[AV_ERROR_MAX_STRING_SIZE]{};
         av_strerror(code, message, sizeof(message));
         throw std::runtime_error(std::string(operation) + ": " + message);
     }
 
-    void close() noexcept
+    void Close() noexcept
     {
         av_packet_free(&packet_);
         avformat_close_input(&format_);
@@ -173,6 +179,6 @@ private:
     Clock::time_point deadline_;
 };
 
-} // namespace camera_io
+}  // namespace camera_io
 
-#endif // MJPEG_PACKET_READER_H
+#endif  // MJPEG_PACKET_READER_H

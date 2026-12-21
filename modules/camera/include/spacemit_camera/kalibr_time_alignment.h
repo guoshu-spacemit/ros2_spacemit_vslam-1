@@ -1,4 +1,8 @@
-// Checked Kalibr camera-to-IMU timestamp conversion.
+/**
+ * @file kalibr_time_alignment.h
+ * @brief Checked Kalibr camera-to-IMU timestamp conversion.
+ * SPDX-License-Identifier: Apache-2.0
+ */
 // Preserve the namespace-qualified SDK guard across consumer include trees.
 // NOLINTNEXTLINE(build/header_guard)
 #ifndef SPACEMIT_CAMERA_KALIBR_TIME_ALIGNMENT_H_
@@ -19,6 +23,9 @@ namespace camera_sdk
 class KalibrTimeAlignment
 {
 public:
+    /// Create an immutable converter. Both clock directions use the same rounded shift.
+    /// @param shift_seconds Kalibr cam0.timeshift_cam_imu in seconds. Absence selects zero.
+    /// @throws std::runtime_error if the shift is nonfinite or either direction overflows.
     explicit KalibrTimeAlignment(std::optional<double> shift_seconds = std::nullopt)
         : calibrated_(shift_seconds.has_value())
     {
@@ -34,18 +41,37 @@ public:
         shift_ns_ = static_cast<std::int64_t>(ns);
     }
 
-    std::int64_t shift_ns() const { return shift_ns_; }
-    bool calibrated() const { return calibrated_; }
+    /// Return the signed number of nanoseconds added to camera time to obtain IMU time.
+    std::int64_t GetShiftNs() const { return shift_ns_; }
 
+    /// Compatibility entry point for existing camera consumers. Use GetShiftNs().
+    std::int64_t shift_ns() const { return GetShiftNs(); }
+
+    /// Return true for an explicitly provided shift, including a calibrated zero offset.
+    bool IsCalibrated() const { return calibrated_; }
+
+    /// Compatibility entry point for existing camera consumers. Use IsCalibrated().
+    bool calibrated() const { return IsCalibrated(); }
+
+    /// Subtract the shift from a positive IMU timestamp and return camera nanoseconds.
+    /// @throws std::runtime_error for nonpositive input or an invalid or overflowing result.
+    std::int64_t ImuToCamera(std::int64_t raw_imu_ns) const { return Add(raw_imu_ns, -shift_ns_); }
+
+    /// Compatibility entry point for existing camera consumers. Use ImuToCamera().
     std::int64_t imu_to_camera(std::int64_t raw_imu_ns) const
     {
-        return add(raw_imu_ns, -shift_ns_);
+        return ImuToCamera(raw_imu_ns);
     }
 
-    std::int64_t camera_to_imu(std::int64_t image_ns) const { return add(image_ns, shift_ns_); }
+    /// Add the shift to a positive camera timestamp and return IMU nanoseconds.
+    /// @throws std::runtime_error for nonpositive input or an invalid or overflowing result.
+    std::int64_t CameraToImu(std::int64_t image_ns) const { return Add(image_ns, shift_ns_); }
+
+    /// Compatibility entry point for existing camera consumers. Use CameraToImu().
+    std::int64_t camera_to_imu(std::int64_t image_ns) const { return CameraToImu(image_ns); }
 
 private:
-    static std::int64_t add(std::int64_t stamp, std::int64_t offset)
+    static std::int64_t Add(std::int64_t stamp, std::int64_t offset)
     {
         if (stamp <= 0 ||
             (offset > 0 && stamp > std::numeric_limits<std::int64_t>::max() - offset) ||
@@ -57,6 +83,6 @@ private:
     std::int64_t shift_ns_{0};
     bool calibrated_{false};
 };
-} // namespace camera_sdk
+}  // namespace camera_sdk
 
-#endif // SPACEMIT_CAMERA_KALIBR_TIME_ALIGNMENT_H_
+#endif  // SPACEMIT_CAMERA_KALIBR_TIME_ALIGNMENT_H_

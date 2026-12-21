@@ -31,7 +31,7 @@
 using Clock = std::chrono::steady_clock;
 using Frame = mpp_msgs::msg::MppVideoFrameDesc;
 
-static void checked_ioctl(int fd, unsigned long request, void* value)
+static void CheckedIoctl(int fd, unsigned long request, void* value)
 {
     int ret;
     do
@@ -54,11 +54,11 @@ public:
         {
             if (flock(fd_, LOCK_EX | LOCK_NB))
                 throw std::runtime_error("Another AGC client owns this camera");
-            mode = get(V4L2_CID_EXPOSURE_AUTO);
-            exposure = get(V4L2_CID_EXPOSURE_ABSOLUTE);
-            gain = get(V4L2_CID_GAIN);
+            mode = Get(V4L2_CID_EXPOSURE_AUTO);
+            exposure = Get(V4L2_CID_EXPOSURE_ABSOLUTE);
+            gain = Get(V4L2_CID_GAIN);
             range.id = V4L2_CID_GAIN;
-            checked_ioctl(fd_, VIDIOC_QUERYCTRL, &range);
+            CheckedIoctl(fd_, VIDIOC_QUERYCTRL, &range);
             if (range.type != V4L2_CTRL_TYPE_INTEGER ||
                 (range.flags & (V4L2_CTRL_FLAG_DISABLED | V4L2_CTRL_FLAG_READ_ONLY)))
                 throw std::runtime_error("Camera gain control is disabled");
@@ -69,32 +69,35 @@ public:
             throw;
         }
     }
+
     Controls(const Controls&) = delete;
     Controls& operator=(const Controls&) = delete;
-    void validate_exposure(int value)
+
+    void ValidateExposure(int value)
     {
         v4l2_queryctrl exposure_range{};
         exposure_range.id = V4L2_CID_EXPOSURE_ABSOLUTE;
-        checked_ioctl(fd_, VIDIOC_QUERYCTRL, &exposure_range);
+        CheckedIoctl(fd_, VIDIOC_QUERYCTRL, &exposure_range);
         if (exposure_range.type != V4L2_CTRL_TYPE_INTEGER || exposure_range.step <= 0 ||
             (exposure_range.flags & (V4L2_CTRL_FLAG_DISABLED | V4L2_CTRL_FLAG_READ_ONLY)) ||
             value < exposure_range.minimum || value > exposure_range.maximum ||
             (std::int64_t(value) - exposure_range.minimum) % exposure_range.step)
             throw std::invalid_argument("exposure_raw is outside the camera control range/step");
     }
+
     ~Controls()
     {
         // Controls only: never S_FMT/S_PARM/STREAMON or STREAMOFF. The camera
         // publisher owns streaming, and may still be running during cleanup.
         if (modified_)
             for (const auto& item : std::array<std::pair<unsigned, int>, 4>{
-                        {{V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL},
-                            {V4L2_CID_EXPOSURE_ABSOLUTE, exposure}, {V4L2_CID_GAIN, gain},
-                            {V4L2_CID_EXPOSURE_AUTO, mode}}})
+                    {{V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL},
+                        {V4L2_CID_EXPOSURE_ABSOLUTE, exposure}, {V4L2_CID_GAIN, gain},
+                        {V4L2_CID_EXPOSURE_AUTO, mode}}})
             {
                 try
                 {
-                    set(item.first, item.second);
+                    Set(item.first, item.second);
                 }
                 catch (const std::exception& e)
                 {
@@ -103,23 +106,26 @@ public:
             }
         close(fd_);
     }
-    int get(unsigned id)
+
+    int Get(unsigned id)
     {
         v4l2_control c{};
         c.id = id;
-        checked_ioctl(fd_, VIDIOC_G_CTRL, &c);
+        CheckedIoctl(fd_, VIDIOC_G_CTRL, &c);
         return c.value;
     }
-    void set(unsigned id, int value)
+
+    void Set(unsigned id, int value)
     {
         modified_ = true;
         v4l2_control c{};
         c.id = id;
         c.value = value;
-        checked_ioctl(fd_, VIDIOC_S_CTRL, &c);
-        if (get(id) != value)
+        CheckedIoctl(fd_, VIDIOC_S_CTRL, &c);
+        if (Get(id) != value)
             throw std::runtime_error("Control readback mismatch");
     }
+
     int mode = 0, exposure = 0, gain = 0;
     v4l2_queryctrl range{};
 
@@ -145,7 +151,7 @@ public:
                 throw std::runtime_error("Cannot obtain DMA buffer size");
             size_ = static_cast<std::size_t>(info.st_size);
             dma_buf_sync sync{DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
-            checked_ioctl(fd_, DMA_BUF_IOCTL_SYNC, &sync);
+            CheckedIoctl(fd_, DMA_BUF_IOCTL_SYNC, &sync);
         }
         catch (...)
         {
@@ -154,12 +160,13 @@ public:
             throw;
         }
     }
+
     ~ImportedRead()
     {
         dma_buf_sync sync{DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ};
         try
         {
-            checked_ioctl(fd_, DMA_BUF_IOCTL_SYNC, &sync);
+            CheckedIoctl(fd_, DMA_BUF_IOCTL_SYNC, &sync);
         }
         catch (const std::exception& e)
         {
@@ -167,8 +174,11 @@ public:
         }
         (void)VB_ReleaseBuffer(handle_);
     }
-    const std::uint8_t* data() const { return static_cast<const std::uint8_t*>(address_); }
-    std::size_t size() const { return size_; }
+
+    const std::uint8_t* Data() const { return static_cast<const std::uint8_t*>(address_); }
+
+    std::size_t Size() const { return size_; }
+
     ImportedRead(const ImportedRead&) = delete;
     ImportedRead& operator=(const ImportedRead&) = delete;
 
@@ -192,11 +202,13 @@ public:
             throw std::runtime_error("VB_Init failed");
         }
     }
+
     ~MppContext()
     {
         VB_Exit();
         SYS_Exit();
     }
+
     MppContext(const MppContext&) = delete;
     MppContext& operator=(const MppContext&) = delete;
 };
@@ -235,14 +247,15 @@ public:
         csv_ << std::setprecision(12);
         mpp_ = std::make_unique<MppContext>();
         sub_ = create_subscription<Frame>(topic, rclcpp::SensorDataQoS().keep_last(1),
-            [this, device](Frame::ConstSharedPtr f) { receive(*f, device); });
+            [this, device](Frame::ConstSharedPtr f) { Receive(*f, device); });
         RCLCPP_INFO(get_logger(), "AGC waiting for %s; raw exposure=%d, target=%.1f", topic.c_str(),
             raw_exposure_, target_);
     }
+
     bool validate_only = false;
 
 private:
-    void receive(const Frame& f, const std::string& device)
+    void Receive(const Frame& f, const std::string& device)
     {
         MeterResult a, b;
         camera_sdk::EmbeddedMetadata metadata;
@@ -253,14 +266,14 @@ private:
                 (embedded_metadata_ && f.height < 768))
                 throw std::runtime_error("Expected native packed NV12 with embedded metadata");
             ImportedRead read(f.token);
-            a = measure_eye(
-                read.data(), read.size(), f.plane_stride[0], f.width, f.height, metadata_width_, 0);
-            b = measure_eye(
-                read.data(), read.size(), f.plane_stride[0], f.width, f.height, metadata_width_, 1);
+            a = MeasureEye(
+                read.Data(), read.Size(), f.plane_stride[0], f.width, f.height, metadata_width_, 0);
+            b = MeasureEye(
+                read.Data(), read.Size(), f.plane_stride[0], f.width, f.height, metadata_width_, 1);
             if (embedded_metadata_)
             {
-                camera_sdk::LumaView view{read.data(), f.width, f.height, f.plane_stride[0], 1};
-                camera_sdk::decode_embedded_metadata(view, metadata);
+                camera_sdk::LumaView view{read.Data(), f.width, f.height, f.plane_stride[0], 1};
+                camera_sdk::DecodeEmbeddedMetadata(view, metadata);
             }
         }
         catch (const std::exception& e)
@@ -277,25 +290,25 @@ private:
         if (!controls_)
         {
             controls_ = std::make_unique<Controls>(device);
-            controls_->validate_exposure(raw_exposure_);
+            controls_->ValidateExposure(raw_exposure_);
             gain_ = controls_->gain;
             controller_ = std::make_unique<GainController>(
                 controls_->range.minimum, controls_->range.maximum, controls_->range.step, gain_);
             std::cout << "ORIGINAL auto=" << controls_->mode << " exposure=" << controls_->exposure
                         << " gain=" << controls_->gain << std::endl;
-            controls_->set(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL);
-            controls_->set(V4L2_CID_EXPOSURE_ABSOLUTE, raw_exposure_);
+            controls_->Set(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL);
+            controls_->Set(V4L2_CID_EXPOSURE_ABSOLUTE, raw_exposure_);
             RCLCPP_INFO(get_logger(), "AGC active: fixed raw exposure=%d, initial gain=%d",
                 raw_exposure_, gain_);
         }
         ++received_;
-        const int next = controller_->update(
+        const int next = controller_->Update(
             (a.mean + b.mean) * 0.5, std::max(a.clipped, b.clipped), target_, elapsed, received_);
         double control_ms = 0;
         if (next != gain_)
         {
             const auto before = Clock::now();
-            controls_->set(V4L2_CID_GAIN, next);
+            controls_->Set(V4L2_CID_GAIN, next);
             gain_ = next;
             control_ms = std::chrono::duration<double, std::milli>(Clock::now() - before).count();
         }
@@ -303,8 +316,8 @@ private:
             std::uint32_t(metadata.exposure_end_raw_us - metadata.exposure_start_raw_us);
         if (received_ % 6 == 0 || control_ms > 0)
             csv_ << f.frame_index << ',' << elapsed << ',' << gain_ << ',' << exposure_us << ','
-                    << metadata.valid << ',' << a.mean << ',' << b.mean << ',' << a.clipped << ','
-                    << b.clipped << ',' << meter_ms << ',' << control_ms << '\n';
+                << metadata.valid << ',' << a.mean << ',' << b.mean << ',' << a.clipped << ','
+                << b.clipped << ',' << meter_ms << ',' << control_ms << '\n';
         if (elapsed - last_print_ >= 1)
         {
             RCLCPP_INFO(get_logger(),
@@ -318,6 +331,7 @@ private:
             last_print_ = elapsed;
         }
     }
+
     int raw_exposure_ = -1, metadata_width_ = 0, gain_ = 0;
     std::uint64_t received_ = 0;
     bool embedded_metadata_ = false;

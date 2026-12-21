@@ -1,3 +1,6 @@
+/** @file camera_mpp_capture.cpp
+    *  @brief Manage MPP capture, decode and export buffers for camera streams.
+    */
 #include "camera_mpp_publisher.h"
 
 #include <algorithm>
@@ -22,23 +25,26 @@
 namespace camera_io
 {
 
-using detail::configure_decoder_input_pool;
-using detail::invalidate_legacy_stream_dma_fd;
-using detail::set_decoder_input_pool_mode;
+using detail::ConfigureDecoderInputPool;
+using detail::InvalidateLegacyStreamDmaFd;
+using detail::SetDecoderInputPoolMode;
 
-bool CameraMppPublisher::is_file_input() const { return config_.input_type == "file"; }
+bool CameraMppPublisher::IsFileInput() const
+{
+    return config_.input_type == "file";
+}
 
-bool CameraMppPublisher::direct_file_packets() const
+bool CameraMppPublisher::DirectFilePackets() const
 {
     return file_packet_reader_ == "libavformat";
 }
 
-const std::string& CameraMppPublisher::input_description() const
+const std::string& CameraMppPublisher::InputDescription() const
 {
-    return is_file_input() ? config_.input_file : config_.device;
+    return IsFileInput() ? config_.input_file : config_.device;
 }
 
-MppStreamCodecType CameraMppPublisher::decoder_codec() const
+MppStreamCodecType CameraMppPublisher::DecoderCodec() const
 {
     if (config_.input_format == "mjpeg")
     {
@@ -55,10 +61,20 @@ MppStreamCodecType CameraMppPublisher::decoder_codec() const
     throw std::runtime_error("unsupported MPP decoder codec");
 }
 
-void CameraMppPublisher::open_decoder()
+void CameraMppPublisher::OpenDecoder()
 {
+    // VdecChnAttr uses 12 output buffers when u32BufCnt is zero. The next frame
+    // must be decoded before it can retire the oldest exported VDEC buffer.
+    constexpr int kDefaultDecoderBuffers = 12;
+    const int buffers =
+        config_.decoder_buffer_count > 0 ? config_.decoder_buffer_count : kDefaultDecoderBuffers;
+    if (config_.full_enabled && config_.max_exported_pairs >= buffers)
+    {
+        throw std::runtime_error(
+            "direct full-frame export requires max_exported_pairs < decoder_buffer_count");
+    }
     VdecChnAttr decoder_attr{};
-    decoder_attr.eCodecType = decoder_codec();
+    decoder_attr.eCodecType = DecoderCodec();
     decoder_attr.eOutputPixelFormat = MPP_PIXEL_FORMAT_NV12;
     // The K3 Linlon decoder requires an explicit output alignment for
     // 4000x1200 streams. Leaving this zero can queue invalid buffers in
@@ -72,16 +88,16 @@ void CameraMppPublisher::open_decoder()
     decoder_attr.bDispErrorFrame = MPP_FALSE;
     decoder_attr.stScale.bScaleEnable = MPP_FALSE;
     decoder_attr.u32BufCnt = static_cast<U32>(config_.decoder_buffer_count);
-    set_decoder_input_pool_mode(decoder_attr, config_.decoder_input_pool);
-    require_ok(VDEC_CreateChn(vdec_channel_id_, &decoder_attr), "VDEC_CreateChn");
+    SetDecoderInputPoolMode(decoder_attr, config_.decoder_input_pool);
+    RequireOk(VDEC_CreateChn(vdec_channel_id_, &decoder_attr), "VDEC_CreateChn");
     vdec_created_ = true;
-    require_ok(VDEC_EnableChn(vdec_channel_id_), "VDEC_EnableChn");
+    RequireOk(VDEC_EnableChn(vdec_channel_id_), "VDEC_EnableChn");
     vdec_enabled_ = true;
 }
 
-void CameraMppPublisher::configure_input_pool(const MppNode& source, const MppNode& sink)
+void CameraMppPublisher::ConfigureInputPool(const MppNode& source, const MppNode& sink)
 {
-    require_ok(configure_decoder_input_pool(source, sink, config_.decoder_input_pool),
+    RequireOk(ConfigureDecoderInputPool(source, sink, config_.decoder_input_pool),
         "SYS_ConfigStreamDmaBufPool");
     if (config_.decoder_input_pool.enabled)
     {
@@ -90,28 +106,28 @@ void CameraMppPublisher::configure_input_pool(const MppNode& source, const MppNo
     }
 }
 
-void CameraMppPublisher::open_pipeline()
+void CameraMppPublisher::OpenPipeline()
 {
-    require_ok(SYS_Init(), "SYS_Init");
+    RequireOk(SYS_Init(), "SYS_Init");
     sys_initialized_ = true;
-    require_ok(VB_Init(), "VB_Init");
+    RequireOk(VB_Init(), "VB_Init");
     vb_initialized_ = true;
-    if (is_file_input())
+    if (IsFileInput())
     {
-        if (direct_file_packets())
+        if (DirectFilePackets())
         {
-            require_ok(VDEC_Init(), "VDEC_Init");
+            RequireOk(VDEC_Init(), "VDEC_Init");
             vdec_initialized_ = true;
-            open_decoder();
+            OpenDecoder();
             if (config_.decoder_input_pool.enabled)
             {
                 // SYS owns this logical source and the preallocated input ring.
                 // libavformat supplies packets; no MPP DEMUX channel is opened.
                 demux_source_ = {MPP_ID_DEMUX, 0, kDemuxChn};
                 vdec_sink_ = {MPP_ID_VDEC, 0, vdec_channel_id_};
-                require_ok(SYS_Bind(&demux_source_, &vdec_sink_), "SYS_Bind(file packets->VDEC)");
+                RequireOk(SYS_Bind(&demux_source_, &vdec_sink_), "SYS_Bind(file packets->VDEC)");
                 demux_vdec_bound_ = true;
-                configure_input_pool(demux_source_, vdec_sink_);
+                ConfigureInputPool(demux_source_, vdec_sink_);
                 RCLCPP_INFO(get_logger(),
                     "MP4 input: libavformat original MJPEG packets -> "
                     "SYS_SendStream -> fixed DMA-BUF pool -> VDEC");
@@ -125,9 +141,9 @@ void CameraMppPublisher::open_pipeline()
         }
         else
         {
-            require_ok(DEMUX_Init(), "DEMUX_Init");
+            RequireOk(DEMUX_Init(), "DEMUX_Init");
             demux_initialized_ = true;
-            require_ok(VDEC_Init(), "VDEC_Init");
+            RequireOk(VDEC_Init(), "VDEC_Init");
             vdec_initialized_ = true;
 
             DemuxChnAttr demux_attr{};
@@ -139,33 +155,33 @@ void CameraMppPublisher::open_pipeline()
             // MPP inserts VPS/SPS/PPS before each IDR for reliable VDEC
             // startup without CPU packet handling.
             demux_attr.bInjectPS = MPP_TRUE;
-            require_ok(DEMUX_CreateChn(kDemuxChn, &demux_attr), "DEMUX_CreateChn");
+            RequireOk(DEMUX_CreateChn(kDemuxChn, &demux_attr), "DEMUX_CreateChn");
             demux_created_ = true;
 
-            open_decoder();
-            require_ok(DEMUX_GetSrcNode(kDemuxChn, &demux_source_), "DEMUX_GetSrcNode");
+            OpenDecoder();
+            RequireOk(DEMUX_GetSrcNode(kDemuxChn, &demux_source_), "DEMUX_GetSrcNode");
             vdec_sink_ = {MPP_ID_VDEC, 0, vdec_channel_id_};
-            require_ok(SYS_Bind(&demux_source_, &vdec_sink_), "SYS_Bind(DEMUX->VDEC)");
+            RequireOk(SYS_Bind(&demux_source_, &vdec_sink_), "SYS_Bind(DEMUX->VDEC)");
             demux_vdec_bound_ = true;
-            configure_input_pool(demux_source_, vdec_sink_);
+            ConfigureInputPool(demux_source_, vdec_sink_);
         }
     }
     else
     {
-        require_ok(UVC_Init(), "UVC_Init");
+        RequireOk(UVC_Init(), "UVC_Init");
         uvc_initialized_ = true;
         if (config_.decode_enabled)
         {
-            require_ok(VDEC_Init(), "VDEC_Init");
+            RequireOk(VDEC_Init(), "VDEC_Init");
             vdec_initialized_ = true;
         }
 
         UvcDevAttr device_attr{};
         std::strncpy(
             device_attr.acDevNode, config_.device.c_str(), sizeof(device_attr.acDevNode) - 1);
-        require_ok(UVC_CreateDev(uvc_device_id_, &device_attr), "UVC_CreateDev");
+        RequireOk(UVC_CreateDev(uvc_device_id_, &device_attr), "UVC_CreateDev");
         uvc_created_ = true;
-        require_ok(UVC_EnableDev(uvc_device_id_), "UVC_EnableDev");
+        RequireOk(UVC_EnableDev(uvc_device_id_), "UVC_EnableDev");
         uvc_device_enabled_ = true;
 
         UvcChnAttr channel_attr{};
@@ -176,29 +192,28 @@ void CameraMppPublisher::open_pipeline()
         // A positive depth exposes the original compressed VB block so it
         // can be exported before the same payload is sent to VDEC.
         channel_attr.u32Depth = config_.compressed_enabled ? 6U : 0U;
-        require_ok(
-            UVC_SetChnAttr(uvc_device_id_, uvc_channel_id_, &channel_attr), "UVC_SetChnAttr");
+        RequireOk(UVC_SetChnAttr(uvc_device_id_, uvc_channel_id_, &channel_attr), "UVC_SetChnAttr");
         if (config_.decode_enabled)
         {
-            open_decoder();
+            OpenDecoder();
         }
         if (config_.decode_enabled)
         {
             MppNode source{MPP_ID_UVC, uvc_device_id_, uvc_channel_id_};
             MppNode destination{MPP_ID_VDEC, 0, vdec_channel_id_};
-            require_ok(SYS_Bind(&source, &destination), "SYS_Bind(UVC->VDEC)");
+            RequireOk(SYS_Bind(&source, &destination), "SYS_Bind(UVC->VDEC)");
             uvc_vdec_bound_ = true;
-            configure_input_pool(source, destination);
+            ConfigureInputPool(source, destination);
         }
         // Finish binding and preallocation before the producer can submit input.
-        require_ok(UVC_EnableChn(uvc_device_id_, uvc_channel_id_), "UVC_EnableChn");
+        RequireOk(UVC_EnableChn(uvc_device_id_, uvc_channel_id_), "UVC_EnableChn");
         uvc_channel_enabled_ = true;
     }
 
-    open_eye_pool();
+    OpenEyePool();
 }
 
-void CameraMppPublisher::open_eye_pool()
+void CameraMppPublisher::OpenEyePool()
 {
     if (config_.decode_enabled && !config_.full_only)
     {
@@ -216,18 +231,18 @@ void CameraMppPublisher::open_eye_pool()
     }
 }
 
-void CameraMppPublisher::close_pipeline() noexcept
+void CameraMppPublisher::ClosePipeline() noexcept
 {
     while (!exports_.empty())
     {
-        release_oldest_export();
+        ReleaseOldestExport();
     }
     while (!compressed_exports_.empty())
     {
         (void)VB_Unexport(compressed_exports_.front());
         compressed_exports_.pop_front();
     }
-    stop_file_input();
+    StopFileInput();
     // Return all decoder input leases before unbinding the fixed ring.
     if (uvc_channel_enabled_)
     {
@@ -258,7 +273,18 @@ void CameraMppPublisher::close_pipeline() noexcept
     }
     if (vdec_created_)
     {
-        (void)VDEC_DestroyChn(vdec_channel_id_);
+        // A consumer can still own an imported VDEC block after unexport.
+        S32 result = VDEC_DestroyChn(vdec_channel_id_);
+        if (result == ERR_VDEC_BUSY)
+        {
+            constexpr auto kImportGracePeriod = std::chrono::milliseconds(100);
+            std::this_thread::sleep_for(kImportGracePeriod);
+            result = VDEC_DestroyChn(vdec_channel_id_);
+        }
+        if (result != ERR_VDEC_OK)
+        {
+            RCLCPP_WARN(get_logger(), "VDEC_DestroyChn failed: %d", result);
+        }
         vdec_created_ = false;
     }
     if (uvc_device_enabled_)
@@ -303,10 +329,10 @@ void CameraMppPublisher::close_pipeline() noexcept
     }
 }
 
-void CameraMppPublisher::stop_file_input() noexcept
+void CameraMppPublisher::StopFileInput() noexcept
 {
     std::lock_guard<std::mutex> lock(file_start_mutex_);
-    if (direct_file_packets())
+    if (DirectFilePackets())
     {
         capture_running_.store(false);
         file_packet_cv_.notify_all();
@@ -321,9 +347,9 @@ void CameraMppPublisher::stop_file_input() noexcept
     }
 }
 
-void CameraMppPublisher::start_file_input_if_ready()
+void CameraMppPublisher::StartFileInputIfReady()
 {
-    if (!is_file_input() || !file_playback_active_.load() || !file_start_ready_.load())
+    if (!IsFileInput() || !file_playback_active_.load() || !file_start_ready_.load())
     {
         return;
     }
@@ -332,20 +358,20 @@ void CameraMppPublisher::start_file_input_if_ready()
     {
         return;
     }
-    reset_capture_stats();
+    ResetCaptureStats();
     capture_running_.store(true);
     if (config_.decode_enabled)
     {
-        decode_thread_ = std::thread(&CameraMppPublisher::decode_loop, this);
+        decode_thread_ = std::thread(&CameraMppPublisher::DecodeLoop, this);
     }
-    if (direct_file_packets())
+    if (DirectFilePackets())
     {
         file_packets_submitted_.store(0);
         file_packets_read_complete_.store(false);
         file_packet_error_.store(false);
         try
         {
-            file_packet_thread_ = std::thread(&CameraMppPublisher::file_packet_loop, this);
+            file_packet_thread_ = std::thread(&CameraMppPublisher::FilePacketLoop, this);
             file_packet_started_ = true;
         }
         catch (...)
@@ -367,14 +393,14 @@ void CameraMppPublisher::start_file_input_if_ready()
         {
             decode_thread_.join();
         }
-        require_ok(start_result, "DEMUX_StartChn");
+        RequireOk(start_result, "DEMUX_StartChn");
     }
     demux_started_ = true;
     RCLCPP_INFO(get_logger(), "MP4 playback started after ready event: %s",
         file_start_ready_topic_.empty() ? "immediate" : file_start_ready_topic_.c_str());
 }
 
-bool CameraMppPublisher::send_file_packet(const StreamBufferInfo& stream)
+bool CameraMppPublisher::SendFilePacket(const StreamBufferInfo& stream)
 {
     const bool use_pool = config_.decoder_input_pool.enabled;
     const char* operation = use_pool ? "SYS_SendStream" : "VDEC_SendStream";
@@ -403,7 +429,7 @@ bool CameraMppPublisher::send_file_packet(const StreamBufferInfo& stream)
     return false;
 }
 
-void CameraMppPublisher::file_packet_loop() noexcept
+void CameraMppPublisher::FilePacketLoop() noexcept
 {
     try
     {
@@ -413,7 +439,7 @@ void CameraMppPublisher::file_packet_loop() noexcept
         std::optional<std::uint64_t> first_pts;
         auto first_wall = std::chrono::steady_clock::now();
         std::uint64_t bytes = 0, large_packets = 0;
-        while (capture_running_.load() && rclcpp::ok() && reader.next(&packet))
+        while (capture_running_.load() && rclcpp::ok() && reader.Next(&packet))
         {
             if (!first_pts)
             {
@@ -438,8 +464,8 @@ void CameraMppPublisher::file_packet_loop() noexcept
             stream.u64PTS = packet.pts_us;
             stream.u32Width = config_.width;
             stream.u32Height = config_.height;
-            invalidate_legacy_stream_dma_fd(stream);
-            if (!send_file_packet(stream))
+            InvalidateLegacyStreamDmaFd(stream);
+            if (!SendFilePacket(stream))
                 return;
             ++file_packets_submitted_;
             bytes += packet.bytes;
@@ -451,8 +477,8 @@ void CameraMppPublisher::file_packet_loop() noexcept
         StreamBufferInfo eos{};
         eos.bEndOfStream = MPP_TRUE;
         eos.eCodecType = MPP_STREAM_CODEC_MJPEG;
-        invalidate_legacy_stream_dma_fd(eos);
-        if (!send_file_packet(eos))
+        InvalidateLegacyStreamDmaFd(eos);
+        if (!SendFilePacket(eos))
             return;
         RCLCPP_INFO(get_logger(),
             "MP4 libavformat source EOF: packets=%" PRIu64 " bytes=%" PRIu64
@@ -479,7 +505,7 @@ void CameraMppPublisher::file_packet_loop() noexcept
     }
 }
 
-void CameraMppPublisher::compressed_capture_loop()
+void CameraMppPublisher::CompressedCaptureLoop()
 {
     while (capture_running_.load())
     {
@@ -491,7 +517,7 @@ void CameraMppPublisher::compressed_capture_loop()
             if (!config_.decode_enabled)
             {
                 ++capture_failures_;
-                report_capture_stats(std::chrono::steady_clock::now());
+                ReportCaptureStats(std::chrono::steady_clock::now());
             }
             continue;
         }
@@ -519,7 +545,7 @@ void CameraMppPublisher::compressed_capture_loop()
                 [this]()
                 {
                     return !capture_running_.load() ||
-                        pending_compressed_.size() < max_pending_compressed();
+                        pending_compressed_.size() < MaxPendingCompressed();
                 });
             if (!capture_running_.load())
             {
@@ -537,7 +563,7 @@ void CameraMppPublisher::compressed_capture_loop()
             try
             {
                 compressed_exports_.push_back(compressed.ulBufferId);
-                publish_descriptor(*compressed_pub_, compressed, token, now(),
+                PublishDescriptor(*compressed_pub_, compressed, token, now(),
                     config_.compressed.frame_id, input_index);
                 while (static_cast<int>(compressed_exports_.size()) > config_.max_exported_pairs)
                 {
@@ -558,18 +584,18 @@ void CameraMppPublisher::compressed_capture_loop()
                 RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000,
                     "compressed publish failed: %s", error.what());
             }
-            report_capture_stats(std::chrono::steady_clock::now());
+            ReportCaptureStats(std::chrono::steady_clock::now());
         }
         (void)UVC_ReleaseFrame(uvc_device_id_, uvc_channel_id_, &compressed);
     }
 }
 
-std::size_t CameraMppPublisher::max_pending_compressed() const
+std::size_t CameraMppPublisher::MaxPendingCompressed() const
 {
     return static_cast<std::size_t>(std::max(2, std::min(4, config_.max_exported_pairs)));
 }
 
-std::optional<CameraMppPublisher::PendingCompressed> CameraMppPublisher::take_pending_compressed(
+std::optional<CameraMppPublisher::PendingCompressed> CameraMppPublisher::TakePendingCompressed(
     U64 pts)
 {
     std::vector<UL> stale_handles;
@@ -606,7 +632,7 @@ std::optional<CameraMppPublisher::PendingCompressed> CameraMppPublisher::take_pe
     return match;
 }
 
-void CameraMppPublisher::decode_once()
+void CameraMppPublisher::DecodeOnce()
 {
     const auto begin = std::chrono::steady_clock::now();
     VideoFrameInfo decoded{};
@@ -614,9 +640,9 @@ void CameraMppPublisher::decode_once()
     const auto decoded_at = std::chrono::steady_clock::now();
     if (result != ERR_VDEC_OK)
     {
-        if (result == ERR_VDEC_EOS && is_file_input())
+        if (result == ERR_VDEC_EOS && IsFileInput())
         {
-            if (direct_file_packets())
+            if (DirectFilePackets())
             {
                 const bool complete = file_packets_read_complete_.load() &&
                     !file_packet_error_.load() && capture_frames_ == file_packets_submitted_.load();
@@ -632,13 +658,13 @@ void CameraMppPublisher::decode_once()
                         file_packets_submitted_.load(), capture_frames_);
                     capture_running_.store(false);
                     file_packet_cv_.notify_all();
-                    report_capture_stats(decoded_at);
+                    ReportCaptureStats(decoded_at);
                     return;
                 }
             }
             RCLCPP_INFO(get_logger(), "MP4 playback reached end of stream");
             capture_running_.store(false);
-            report_capture_stats(decoded_at);
+            ReportCaptureStats(decoded_at);
             return;
         }
         ++capture_failures_;
@@ -647,23 +673,32 @@ void CameraMppPublisher::decode_once()
             RCLCPP_WARN_THROTTLE(
                 get_logger(), *get_clock(), 2000, "VDEC_GetFrame failed: %d", result);
         }
-        report_capture_stats(decoded_at);
+        ReportCaptureStats(decoded_at);
         return;
     }
 
     std::optional<PendingCompressed> pending;
-    if (!is_file_input() && config_.compressed_enabled)
+    if (!IsFileInput() && config_.compressed_enabled)
     {
-        pending = take_pending_compressed(decoded.stVFrame.u64PTS);
+        pending = TakePendingCompressed(decoded.stVFrame.u64PTS);
     }
     const std::uint32_t published_index = decoded_frame_index_++;
-    const auto image_stamp = process_decoded(decoded, published_index);
+    std::optional<rclcpp::Time> image_stamp;
+    try
+    {
+        image_stamp = ProcessDecoded(decoded, published_index);
+    }
+    catch (const std::exception& error)
+    {
+        // Drop this frame but return both the pending UVC and VDEC references below.
+        RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000, "%s", error.what());
+    }
     if (pending && image_stamp && compressed_pub_)
     {
         try
         {
             compressed_exports_.push_back(pending->frame.ulBufferId);
-            publish_descriptor(*compressed_pub_, pending->frame, pending->token, *image_stamp,
+            PublishDescriptor(*compressed_pub_, pending->frame, pending->token, *image_stamp,
                 config_.compressed.frame_id, published_index);
             while (static_cast<int>(compressed_exports_.size()) > config_.max_exported_pairs)
             {
@@ -698,16 +733,16 @@ void CameraMppPublisher::decode_once()
         std::chrono::duration_cast<std::chrono::nanoseconds>(processed_at - decoded_at).count();
     release_ns_ +=
         std::chrono::duration_cast<std::chrono::nanoseconds>(released_at - processed_at).count();
-    report_capture_stats(released_at);
+    ReportCaptureStats(released_at);
 }
 
-void CameraMppPublisher::decode_loop()
+void CameraMppPublisher::DecodeLoop()
 {
     while (capture_running_.load())
     {
         if (gpio_sync_)
         {
-            const auto failure = gpio_sync_->failure();
+            const auto failure = gpio_sync_->GetFailure();
             if (failure)
             {
                 RCLCPP_ERROR(get_logger(), "GPIO exposure reader stopped: %s", failure->c_str());
@@ -718,11 +753,11 @@ void CameraMppPublisher::decode_loop()
                 return;
             }
         }
-        decode_once();
+        DecodeOnce();
     }
 }
 
-void CameraMppPublisher::stop_capture() noexcept
+void CameraMppPublisher::StopCapture() noexcept
 {
     capture_running_.store(false);
     file_packet_cv_.notify_all();
@@ -752,7 +787,7 @@ void CameraMppPublisher::stop_capture() noexcept
     }
 }
 
-void CameraMppPublisher::reset_capture_stats()
+void CameraMppPublisher::ResetCaptureStats()
 {
     input_frame_index_ = 0;
     decoded_frame_index_ = 0;
@@ -773,15 +808,18 @@ void CameraMppPublisher::reset_capture_stats()
     vdec_wait_ns_ = 0;
     process_ns_ = 0;
     release_ns_ = 0;
+    stereo_published_ = 0;
+    full_published_ = 0;
+    full_no_subscriber_ = 0;
     last_image_timestamp_ns_ = 0;
     image_timestamp_regression_count_ = 0;
     metadata_timestamp_rejection_count_ = 0;
-    clock_.reset();
+    clock_.Reset();
     capture_stats_start_ = std::chrono::steady_clock::now();
     capture_stats_last_report_ = capture_stats_start_;
 }
 
-void CameraMppPublisher::report_capture_stats(const std::chrono::steady_clock::time_point now)
+void CameraMppPublisher::ReportCaptureStats(const std::chrono::steady_clock::time_point now)
 {
     if (now - capture_stats_last_report_ < std::chrono::seconds(2))
     {
@@ -796,7 +834,8 @@ void CameraMppPublisher::report_capture_stats(const std::chrono::steady_clock::t
         "input_failures=%" PRIu64 " correlation_drops=%" PRIu64 " vdec_wait_avg=%.2fms "
         "process_avg=%.2fms release_avg=%.3fms metadata_reject=%" PRIu64 " imu_metadata=%" PRIu64
         " imu_invalid=%" PRIu64 " imu_duplicate=%" PRIu64 " imu_backward=%" PRIu64
-        " imu_written=%" PRIu64 " imu_write_failures=%" PRIu64,
+        " imu_written=%" PRIu64 " imu_write_failures=%" PRIu64 " stereo_published=%" PRIu64
+        " full_published=%" PRIu64 " full_no_subscriber=%" PRIu64,
         capture_frames_, capture_failures_,
         elapsed_s > 0.0 ? static_cast<double>(capture_frames_) / elapsed_s : 0.0,
         compressed_capture_frames_.load(),
@@ -806,11 +845,12 @@ void CameraMppPublisher::report_capture_stats(const std::chrono::steady_clock::t
         static_cast<double>(process_ns_) / divisor / 1.0e6,
         static_cast<double>(release_ns_) / divisor / 1.0e6, metadata_timestamp_rejection_count_,
         imu_metadata_sample_count_, imu_invalid_sample_count_, imu_duplicate_count_,
-        imu_backward_count_, imu_raw_write_successes_, imu_raw_write_failures_);
+        imu_backward_count_, imu_raw_write_successes_, imu_raw_write_failures_, stereo_published_,
+        full_published_, full_no_subscriber_);
     capture_stats_last_report_ = now;
 }
 
-bool CameraMppPublisher::crop_eyes(
+bool CameraMppPublisher::CropEyes(
     const VideoFrameInfo& source, VideoFrameInfo& first, VideoFrameInfo& second)
 {
     V2DHandle job = 0;
@@ -855,7 +895,7 @@ bool CameraMppPublisher::crop_eyes(
     return true;
 }
 
-void CameraMppPublisher::release_oldest_export()
+void CameraMppPublisher::ReleaseOldestExport()
 {
     const auto pair = exports_.front();
     exports_.pop_front();
@@ -869,4 +909,4 @@ void CameraMppPublisher::release_oldest_export()
     }
 }
 
-} // namespace camera_io
+}  // namespace camera_io

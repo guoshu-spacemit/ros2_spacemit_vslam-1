@@ -1,5 +1,10 @@
+/**
+ * @file feature_track_history.h
+ * @brief Associate current feature observations with the preceding frame.
+ */
 #ifndef FEATURE_TRACK_HISTORY_H
 #define FEATURE_TRACK_HISTORY_H
+
 #include <cstdint>
 #include <limits>
 #include <unordered_map>
@@ -18,7 +23,7 @@ public:
         std::uint32_t count;
     };
 
-    void reset()
+    void Reset()
     {
         previous_.clear();
         current_.clear();
@@ -26,17 +31,17 @@ public:
         initialized_ = false;
     }
 
-    void begin_frame(std::int64_t timestamp_ns)
+    void BeginFrame(std::int64_t timestamp_ns)
     {
         if (initialized_ && timestamp_ns <= timestamp_ns_)
-            reset();
+            Reset();
         previous_.swap(current_);
         current_.clear();
         timestamp_ns_ = timestamp_ns;
         initialized_ = true;
     }
 
-    Observation observe(std::uint64_t id)
+    Observation Observe(std::uint64_t id)
     {
         const auto inserted = current_.try_emplace(id, Entry{timestamp_ns_, 1});
         auto& entry = inserted.first->second;
@@ -63,12 +68,13 @@ private:
         std::int64_t first_timestamp_ns;
         std::uint32_t count;
     };
+
     std::unordered_map<std::uint64_t, Entry> previous_;
     std::unordered_map<std::uint64_t, Entry> current_;
     std::int64_t timestamp_ns_ = 0;
     bool initialized_ = false;
 };
 
-} // namespace vio
+}  // namespace vio
 
-#endif // FEATURE_TRACK_HISTORY_H
+#endif  // FEATURE_TRACK_HISTORY_H

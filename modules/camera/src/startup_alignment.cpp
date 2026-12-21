@@ -26,10 +26,10 @@ public:
             throw std::runtime_error("open exposure controls: " + std::string(strerror(errno)));
         try
         {
-            mode_ = get(V4L2_CID_EXPOSURE_AUTO);
-            value_ = get(V4L2_CID_EXPOSURE_ABSOLUTE);
+            mode_ = Get(V4L2_CID_EXPOSURE_AUTO);
+            value_ = Get(V4L2_CID_EXPOSURE_ABSOLUTE);
             range_.id = V4L2_CID_EXPOSURE_ABSOLUTE;
-            call(VIDIOC_QUERYCTRL, &range_);
+            Call(VIDIOC_QUERYCTRL, &range_);
             if (range_.flags & (V4L2_CTRL_FLAG_DISABLED | V4L2_CTRL_FLAG_READ_ONLY))
                 throw std::runtime_error("exposure control is disabled/read-only");
         }
@@ -39,7 +39,9 @@ public:
             throw;
         }
     }
+
     ~V4l2Exposure() override { close(fd_); }
+
     void set_exposure_us(int us) override
     {
         // Standard V4L2 EXPOSURE_ABSOLUTE units are 100 microseconds.
@@ -48,9 +50,10 @@ public:
             (value - range_.minimum) % std::max(1, range_.step) != 0)
             throw std::runtime_error("startup exposure outside V4L2 control range/step");
         touched_ = true;
-        set(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL);
-        set(V4L2_CID_EXPOSURE_ABSOLUTE, value);
+        Set(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL);
+        Set(V4L2_CID_EXPOSURE_ABSOLUTE, value);
     }
+
     void restore() override
     {
         if (!touched_)
@@ -60,8 +63,8 @@ public:
         std::string error;
         try
         {
-            set(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL);
-            set(V4L2_CID_EXPOSURE_ABSOLUTE, value_);
+            Set(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL);
+            Set(V4L2_CID_EXPOSURE_ABSOLUTE, value_);
         }
         catch (const std::exception& e)
         {
@@ -69,7 +72,7 @@ public:
         }
         try
         {
-            set(V4L2_CID_EXPOSURE_AUTO, mode_);
+            Set(V4L2_CID_EXPOSURE_AUTO, mode_);
         }
         catch (const std::exception& e)
         {
@@ -81,7 +84,7 @@ public:
     }
 
 private:
-    void call(unsigned long request, void* argument)
+    void Call(unsigned long request, void* argument)
     {
         int result;
         do
@@ -91,32 +94,40 @@ private:
         if (result < 0)
             throw std::runtime_error("V4L2 exposure ioctl: " + std::string(strerror(errno)));
     }
-    int get(unsigned id)
+
+    int Get(unsigned id)
     {
         v4l2_control c{};
         c.id = id;
-        call(VIDIOC_G_CTRL, &c);
+        Call(VIDIOC_G_CTRL, &c);
         return c.value;
     }
-    void set(unsigned id, int value)
+
+    void Set(unsigned id, int value)
     {
         v4l2_control c{};
         c.id = id;
         c.value = value;
-        call(VIDIOC_S_CTRL, &c);
+        Call(VIDIOC_S_CTRL, &c);
     }
+
     int fd_{-1}, mode_{0}, value_{0};
     bool touched_{false};
     v4l2_queryctrl range_{};
 };
-} // namespace
+}  // namespace
 
-std::unique_ptr<ExposureControl> open_v4l2_exposure(const std::string& device)
+std::unique_ptr<ExposureControl> OpenV4l2Exposure(const std::string& device)
 {
     return std::make_unique<V4l2Exposure>(device);
 }
 
-void StartupAlignment::validate(const Config& c)
+std::unique_ptr<ExposureControl> open_v4l2_exposure(const std::string& device)
+{
+    return OpenV4l2Exposure(device);
+}
+
+void StartupAlignment::Validate(const Config& c)
 {
     if (c.timeout_ms < 100 || c.timeout_ms > 120000 || c.frames_per_step < 1 ||
         c.frames_per_step > 64 || c.tolerance_us < 0 || c.tolerance_us > 1000 ||
@@ -127,28 +138,36 @@ void StartupAlignment::validate(const Config& c)
             throw std::invalid_argument("invalid startup exposure_us");
 }
 
+void StartupAlignment::validate(const Config& c)
+{
+    Validate(c);
+}
+
 StartupAlignment::StartupAlignment(Config config, std::unique_ptr<ExposureControl> control, Log log)
     : config_(std::move(config)), control_(std::move(control)), log_(std::move(log))
 {
-    validate(config_);
+    Validate(config_);
     try
     {
-        control_->set_exposure_us(config_.exposure_us.front());
+        control_->SetExposureUs(config_.exposure_us.front());
         log_("acquiring: exposure sequence started");
         watchdog_ = std::thread(
             [this]
             {
                 std::unique_lock<std::mutex> lock(mutex_);
-                if (!cv_.wait_for(lock, std::chrono::milliseconds(config_.timeout_ms), [this]
-                        { return stopping_ || state_ == State::Ready || state_ == State::Failed; }))
-                    fail("timeout: publication withheld; reactivate to retry");
+                if (!cv_.wait_for(lock, std::chrono::milliseconds(config_.timeout_ms),
+                        [this]
+                        {
+                            return stopping_ || state_ == State::kReady || state_ == State::kFailed;
+                        }))
+                    Fail("timeout: publication withheld; reactivate to retry");
             });
     }
     catch (...)
     {
         try
         {
-            control_->restore();
+            control_->Restore();
         }
         catch (const std::exception& e)
         {
@@ -169,7 +188,7 @@ StartupAlignment::~StartupAlignment()
         watchdog_.join();
     try
     {
-        control_->restore();
+        control_->Restore();
     }
     catch (const std::exception& e)
     {
@@ -177,13 +196,13 @@ StartupAlignment::~StartupAlignment()
     }
 }
 
-void StartupAlignment::fail(const std::string& reason)
+void StartupAlignment::Fail(const std::string& reason)
 {
-    state_ = State::Failed;
+    state_ = State::kFailed;
     log_(reason);
     try
     {
-        control_->restore();
+        control_->Restore();
     }
     catch (const std::exception& e)
     {
@@ -192,21 +211,21 @@ void StartupAlignment::fail(const std::string& reason)
     cv_.notify_all();
 }
 
-bool StartupAlignment::observe(std::uint32_t duration, bool matched)
+bool StartupAlignment::Observe(std::uint32_t duration, bool matched)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (state_ == State::Ready)
+    if (state_ == State::kReady)
         return true;
-    if (state_ == State::Failed)
+    if (state_ == State::kFailed)
         return false;
     try
     {
-        if (state_ == State::Restoring)
+        if (state_ == State::kRestoring)
         {
             observed_ = matched ? observed_ + 1 : 0;
             if (observed_ >= config_.frames_per_step)
             {
-                state_ = State::Ready;
+                state_ = State::kReady;
                 log_("ready: original exposure restored; verified frames may publish");
                 cv_.notify_all();
                 return true;
@@ -214,8 +233,8 @@ bool StartupAlignment::observe(std::uint32_t duration, bool matched)
         }
         else if (matched)
         {
-            control_->restore();
-            state_ = State::Restoring;
+            control_->Restore();
+            state_ = State::kRestoring;
             observed_ = 0;
             log_("matched: exposure restored; verifying continuity");
         }
@@ -238,7 +257,7 @@ bool StartupAlignment::observe(std::uint32_t duration, bool matched)
                 stable_duration_ = -1;
                 ++step_;
                 observed_ = 0;
-                control_->set_exposure_us(config_.exposure_us[step_]);
+                control_->SetExposureUs(config_.exposure_us[step_]);
                 log_("exposure step=" + std::to_string(step_) +
                     " previous_measured_us=" + std::to_string(previous_duration_));
             }
@@ -250,8 +269,14 @@ bool StartupAlignment::observe(std::uint32_t duration, bool matched)
     }
     catch (const std::exception& e)
     {
-        fail(e.what());
+        Fail(e.what());
     }
     return false;
 }
-} // namespace camera_sdk
+
+bool StartupAlignment::observe(std::uint32_t duration, bool matched)
+{
+    return Observe(duration, matched);
+}
+
+}  // namespace camera_sdk

@@ -17,7 +17,7 @@ struct QuadFrameState
     std::shared_ptr<void> lease;
 };
 
-inline std::uint64_t quad_host_now_ns()
+inline std::uint64_t QuadHostNowNs()
 {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch())
@@ -31,11 +31,15 @@ public:
         : config_(std::move(config)), views_(views)
     {
     }
+
     virtual ~QuadCapture() = default;
-    virtual std::unique_ptr<QuadFrameState> get_frame(int timeout_ms) = 0;
-    const QuadCameraConfig& config() const { return config_; }
-    QuadCaptureStats stats() const { return {delivered_, stale_, invalid_, release_errors_}; }
-    void release_error() noexcept { ++release_errors_; }
+    virtual std::unique_ptr<QuadFrameState> GetFrame(int timeout_ms) = 0;
+
+    const QuadCameraConfig& GetConfig() const { return config_; }
+
+    QuadCaptureStats GetStats() const { return {delivered_, stale_, invalid_, release_errors_}; }
+
+    void ReleaseError() noexcept { ++release_errors_; }
 
 protected:
     QuadCameraConfig config_;
@@ -43,11 +47,11 @@ protected:
     std::atomic<std::uint64_t> delivered_{0}, stale_{0}, invalid_{0}, release_errors_{0};
 };
 
-std::shared_ptr<QuadCapture> make_v4l2_quad_capture(
+std::shared_ptr<QuadCapture> MakeV4l2QuadCapture(
     QuadCameraConfig config, const std::array<QuadView, 4>& views);
-std::shared_ptr<QuadCapture> make_mpp_quad_capture(
+std::shared_ptr<QuadCapture> MakeMppQuadCapture(
     QuadCameraConfig config, const std::array<QuadView, 4>& views);
 
-} // namespace camera_sdk::detail
+}  // namespace camera_sdk::detail
 
-#endif // QUAD_CAPTURE_H
+#endif  // QUAD_CAPTURE_H

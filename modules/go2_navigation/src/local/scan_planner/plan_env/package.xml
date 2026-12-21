@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<!--
+    SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
+    Updated package license declarations.
+    2026-12-21: Updated the SDK maintainer and declared the Cubes MIT license.
+-->
+<package format="3">
+  <name>plan_env</name>
+  <version>0.1.0</version>
+  <description>Local occupancy map and ray casting for SCAN-Planner.</description>
+  <maintainer email="robot_team@spacemit.com">robot_team</maintainer>
+  <license>Apache-2.0</license>
+  <license>GPL-3.0-only</license>
+  <license>MIT</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>eigen</depend>
+  <depend>geometry_msgs</depend>
+  <depend>fastcdr</depend>
+  <depend>fastrtps</depend>
+  <depend>fastrtps_cmake_module</depend>
+  <depend>message_filters</depend>
+  <depend>nav_msgs</depend>
+  <depend>rclcpp</depend>
+  <depend>rosidl_typesupport_fastrtps_cpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>visualization_msgs</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

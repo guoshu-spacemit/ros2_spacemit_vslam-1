@@ -1,5 +1,10 @@
+/**
+ * @file imu_propagator.h
+ * @brief Propagate the most recent visual state with timestamped inertial samples.
+ */
 #ifndef IMU_PROPAGATOR_H
 #define IMU_PROPAGATOR_H
+
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 #include <cstdint>
@@ -28,14 +33,14 @@ struct PropagatedState
 class ImuPropagator
 {
 public:
-    void reset(std::int64_t timestamp_ns, const Eigen::Quaternionf& world_from_rig,
+    void Reset(std::int64_t timestamp_ns, const Eigen::Quaternionf& world_from_rig,
         const Eigen::Vector3f& position, const Eigen::Vector3f& velocity,
         const Eigen::Vector3f& gravity_world, const Eigen::Vector3f& gyro_bias,
         const Eigen::Vector3f& accel_bias, const Eigen::Matrix3f& rig_from_imu);
 
-    bool integrate(const ImuSample& sample);
+    bool Integrate(const ImuSample& sample);
 
-    PropagatedState state() const;
+    PropagatedState GetState() const;
 
 private:
     bool valid_ = false;
@@ -49,6 +54,6 @@ private:
     Eigen::Matrix3f rig_from_imu_ = Eigen::Matrix3f::Identity();
 };
 
-} // namespace vio
+}  // namespace vio
 
-#endif // IMU_PROPAGATOR_H
+#endif  // IMU_PROPAGATOR_H

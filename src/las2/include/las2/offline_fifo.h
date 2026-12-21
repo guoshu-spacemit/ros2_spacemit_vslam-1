@@ -1,5 +1,10 @@
+/**
+ * @file offline_fifo.h
+ * @brief Account for ordered stereo jobs and their acknowledgements during offline processing.
+ */
 #ifndef OFFLINE_FIFO_H
 #define OFFLINE_FIFO_H
+
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -21,13 +26,14 @@ struct OfflineKey
 {
     std::uint32_t index;
     std::int64_t stamp;
+
     bool operator<(const OfflineKey& other) const
     {
         return std::tie(index, stamp) < std::tie(other.index, other.stamp);
     }
 };
 
-inline OfflineKey parse_offline_ack(const std::string& value)
+inline OfflineKey ParseOfflineAck(const std::string& value)
 {
     const auto comma = value.find(',');
     if (comma == std::string::npos)
@@ -54,11 +60,13 @@ template <class Item, class Lease> class OfflineFifo
 {
 public:
     using Clock = std::chrono::steady_clock;
+
     struct Work
     {
         OfflineKey key;
         Item item;
     };
+
     struct Stats
     {
         std::uint64_t accepted{}, dispatched{}, published{}, acknowledged{};
@@ -71,19 +79,23 @@ public:
         if (window == 0 || window > 256)
             throw std::invalid_argument("offline window must be in [1, 256]");
     }
-    void validate_next(OfflineKey key) const
+
+    void ValidateNext(OfflineKey key) const
     {
         if (key.stamp <= 0 || (last_ && (key.index <= last_->index || key.stamp <= last_->stamp)))
             throw std::runtime_error("duplicate or non-monotonic offline image identity");
     }
-    bool has_credit() const { return states_.size() < window_; }
-    bool ready() const { return !pending_.empty(); }
-    void admit(OfflineKey key, Item item, Clock::time_point now = Clock::now())
+
+    bool HasCredit() const { return states_.size() < window_; }
+
+    bool IsReady() const { return !pending_.empty(); }
+
+    void Admit(OfflineKey key, Item item, Clock::time_point now = Clock::now())
     {
-        validate_next(key);
-        if (!has_credit())
+        ValidateNext(key);
+        if (!HasCredit())
             throw std::runtime_error("offline window capacity exceeded");
-        states_.emplace(key, State{Phase::Queued, now, std::nullopt});
+        states_.emplace(key, State{Phase::kQueued, now, std::nullopt});
         try
         {
             pending_.push_back(Work{key, std::move(item)});
@@ -97,53 +109,59 @@ public:
         ++stats_.accepted;
         stats_.maximum_outstanding = std::max(stats_.maximum_outstanding, states_.size());
     }
-    std::optional<Work> take()
+
+    std::optional<Work> Take()
     {
         if (pending_.empty())
             return std::nullopt;
         Work result = std::move(pending_.front());
         pending_.pop_front();
-        states_.at(result.key).phase = Phase::Processing;
+        states_.at(result.key).phase = Phase::kProcessing;
         inputs_in_use_.insert(result.key);
         ++stats_.dispatched;
         ++active_;
         stats_.maximum_active = std::max(stats_.maximum_active, active_);
         return result;
     }
-    void published(OfflineKey key, Lease lease)
+
+    void Published(OfflineKey key, Lease lease)
     {
         auto found = states_.find(key);
-        if (found == states_.end() || found->second.phase != Phase::Processing)
+        if (found == states_.end() || found->second.phase != Phase::kProcessing)
             throw std::runtime_error("unexpected or duplicate offline completion");
         found->second.lease = std::move(lease);
-        found->second.phase = Phase::Published;
+        found->second.phase = Phase::kPublished;
         --active_;
         ++stats_.published;
     }
-    Lease acknowledge(OfflineKey key)
+
+    Lease Acknowledge(OfflineKey key)
     {
         auto found = states_.find(key);
-        if (found == states_.end() || found->second.phase != Phase::Published)
+        if (found == states_.end() || found->second.phase != Phase::kPublished)
             throw std::runtime_error("unsolicited, duplicate or early offline ACK");
         Lease lease = std::move(*found->second.lease);
         states_.erase(found);
         ++stats_.acknowledged;
         return lease;
     }
+
     // A fusion ACK can arrive while the worker still owns its imported input.
     // Call only after releasing that input and all temporary local VB handles.
-    void released_input(OfflineKey key)
+    void ReleasedInput(OfflineKey key)
     {
         if (inputs_in_use_.erase(key) != 1)
             throw std::runtime_error("unexpected or duplicate offline input release");
     }
-    bool complete(std::uint64_t expected, std::size_t exports_releasing = 0) const
+
+    bool Complete(std::uint64_t expected, std::size_t exports_releasing = 0) const
     {
         return expected > 0 && stats_.accepted == expected && stats_.dispatched == expected &&
             stats_.published == expected && stats_.acknowledged == expected && states_.empty() &&
             inputs_in_use_.empty() && exports_releasing == 0;
     }
-    std::optional<Clock::time_point> oldest_admission() const
+
+    std::optional<Clock::time_point> OldestAdmission() const
     {
         if (states_.empty())
             return std::nullopt;
@@ -152,7 +170,8 @@ public:
             oldest = std::min(oldest, entry.second.admitted);
         return oldest;
     }
-    Stats stats() const
+
+    Stats GetStats() const
     {
         auto result = stats_;
         result.pending = pending_.size();
@@ -162,9 +181,10 @@ public:
         result.waiting_ack = states_.size() - result.pending - result.active;
         return result;
     }
+
     // Use only after workers joined. Return every remaining export exactly once
     // for node-owned VB_Unexport; clearing pending work releases imported inputs.
-    std::vector<Lease> clear()
+    std::vector<Lease> Clear()
     {
         std::vector<Lease> leases;
         for (auto& entry : states_)
@@ -180,16 +200,18 @@ public:
 private:
     enum class Phase
     {
-        Queued,
-        Processing,
-        Published
+        kQueued,
+        kProcessing,
+        kPublished
     };
+
     struct State
     {
         Phase phase;
         Clock::time_point admitted;
         std::optional<Lease> lease;
     };
+
     std::size_t window_, active_{0};
     std::optional<OfflineKey> last_;
     std::deque<Work> pending_;
@@ -197,6 +219,6 @@ private:
     std::set<OfflineKey> inputs_in_use_;
     Stats stats_;
 };
-} // namespace las2
+}  // namespace las2
 
-#endif // OFFLINE_FIFO_H
+#endif  // OFFLINE_FIFO_H

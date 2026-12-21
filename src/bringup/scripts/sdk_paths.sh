@@ -14,7 +14,7 @@ spacemit_robot_las2_preload() {
 # Print the source workspace or release root for the supplied script directory.
 spacemit_robot_default_workspace() {
     local scripts=${1:?Expected the bringup script directory}
-    # The six-package source workspace has one less directory level than the
+    # The source workspace has one less directory level than the
     # delivered src/<project>/bringup layout. Keep installed launchers compatible.
     if [[ -f $scripts/../../../src/bringup/package.xml ]]; then
         (cd -- "$scripts/../../.." && pwd)
@@ -64,6 +64,8 @@ spacemit_robot_sdk_paths() {
         export SPACEMIT_ROBOT_SDK_ROOT=$sdk_root
     fi
     export MPP_LIBRARY_DIR=${MPP_LIBRARY_DIR:-$prefix/lib}
+    SPACEMIT_MPP_LIBRARY=$(python3 "$helper_dir/mpp_runtime.py")
+    export SPACEMIT_MPP_LIBRARY
     export SPACEMIT_VSLAM_LIBRARY_DIR=${SPACEMIT_VSLAM_LIBRARY_DIR:-$prefix/lib}
     export SPACEMIT_MAPPING_LIBRARY_DIR=${SPACEMIT_MAPPING_LIBRARY_DIR:-$prefix/lib}
     export LAS2_LIBRARY_DIR=${LAS2_LIBRARY_DIR:-$prefix/lib}

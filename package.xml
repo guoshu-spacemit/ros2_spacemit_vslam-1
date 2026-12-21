@@ -4,13 +4,20 @@
   <version>0.1.0</version>
   <description>Stereo localization and mapping integration for the Robot SDK.</description>
   <maintainer email="robot_team@spacemit.com">robot_team</maintainer>
-  <license>Apache-2.0</license>
+  <!-- Source licenses by component. See modules/go2_navigation/THIRD_PARTY_NOTICES.md. -->
+  <license file="LICENSE">Apache-2.0</license>
+  <license file="modules/go2_navigation/LICENSES/GPL-3.0.txt">GPL-3.0-only</license>
+  <license file="modules/go2_navigation/LICENSES/cubes_mit.txt">MIT</license>
+  <license file="modules/go2_navigation/LICENSES/lbfgs_mit.txt">MIT</license>
+  <license file="modules/go2_navigation/src/global/pct_global_planner/LICENSE">GPL-2.0-or-later</license>
   <buildtool_depend>cmake</buildtool_depend>
 
   <!-- SDK package keys; the executable build.sh remains the build entry. -->
   <depend>components/multimedia/mpp</depend>
   <depend>components/perception/stereo_matching</depend>
   <depend>components/peripherals/imu</depend>
+  <depend>components/slam/spacemit_vslam</depend>
+  <depend>components/slam/spacemit_mapping</depend>
   <!-- The project's colcon phase builds ROS packages separately from SDK dependencies. -->
   <build_depend>middleware/ros2/peripherals/imu</build_depend>
   <build_depend>components/multimedia/mpp/test/ros2_mpp_msgs</build_depend>
@@ -20,6 +27,10 @@
   <!-- The custom SDK entry must expose its internal packages' build requirements. -->
   <system_depend realm="target">libboost-dev</system_depend>
   <system_depend realm="target">libeigen3-dev</system_depend>
+  <system_depend realm="target">pybind11-dev</system_depend>
+  <system_depend realm="target">python3-dev</system_depend>
+  <system_depend realm="target">python3-numpy</system_depend>
+  <system_depend realm="target">python3-scipy</system_depend>
   <system_depend realm="target">libyaml-cpp-dev</system_depend>
   <system_depend realm="target">libopencv-dev</system_depend>
   <system_depend realm="target">ocl-icd-opencl-dev</system_depend>

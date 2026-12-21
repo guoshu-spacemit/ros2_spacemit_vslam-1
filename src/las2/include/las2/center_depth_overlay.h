@@ -1,5 +1,10 @@
+/**
+ * @file center_depth_overlay.h
+ * @brief Select valid depth samples for the center overlay and its label.
+ */
 #ifndef CENTER_DEPTH_OVERLAY_H
 #define CENTER_DEPTH_OVERLAY_H
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -31,7 +36,7 @@ struct CenterDepthSample
     bool valid{false};
 };
 
-inline DepthRoi depth_roi_at(int width, int height, int u, int v, int size)
+inline DepthRoi DepthRoiAt(int width, int height, int u, int v, int size)
 {
     if (width <= 0 || height <= 0 || size < 1 || size > width || size > height || u < 0 ||
         u >= width || v < 0 || v >= height)
@@ -44,7 +49,7 @@ inline DepthRoi depth_roi_at(int width, int height, int u, int v, int size)
 
 // The depth view is rectified axial Z in meters, with a stride in bytes.
 // Invalid pixels are skipped; a sparse region is displayed as unavailable.
-inline CenterDepthSample sample_depth_roi(const void* data, int width, int height, int stride_bytes,
+inline CenterDepthSample SampleDepthRoi(const void* data, int width, int height, int stride_bytes,
     int u, int v, int size, double minimum_valid_fraction)
 {
     CenterDepthSample sample;
@@ -56,7 +61,7 @@ inline CenterDepthSample sample_depth_roi(const void* data, int width, int heigh
     }
     sample.u = u;
     sample.v = v;
-    sample.roi = depth_roi_at(width, height, u, v, size);
+    sample.roi = DepthRoiAt(width, height, u, v, size);
     if (!data || stride_bytes <= 0 ||
         static_cast<std::size_t>(stride_bytes) < static_cast<std::size_t>(width) * sizeof(float))
     {
@@ -110,7 +115,7 @@ struct CenterDepthMask
 namespace center_depth_detail
 {
 
-inline std::array<std::uint8_t, 7> glyph(char c)
+inline std::array<std::uint8_t, 7> Glyph(char c)
 {
     switch (c)
     {
@@ -155,7 +160,7 @@ struct TextGeometry
     int height{0};
 };
 
-inline TextGeometry label_geometry(
+inline TextGeometry LabelGeometry(
     int panel_width, int height, const char* label, const CenterDepthSample& sample)
 {
     TextGeometry text;
@@ -178,7 +183,7 @@ inline TextGeometry label_geometry(
     return text;
 }
 
-inline void initialize_mask(
+inline void InitializeMask(
     CenterDepthMask& mask, int x, int y, int width, int height, int panel_width, int panel_height)
 {
     mask.x = std::max(0, x) & ~1;
@@ -195,7 +200,7 @@ class MaskCanvas
 public:
     explicit MaskCanvas(CenterDepthMask& mask) : mask_(mask) {}
 
-    void rectangle(int x, int y, int width, int height, std::uint8_t luma)
+    void Rectangle(int x, int y, int width, int height, std::uint8_t luma)
     {
         const int x0 = std::max(mask_.x, x);
         const int y0 = std::max(mask_.y, y);
@@ -213,37 +218,37 @@ private:
     CenterDepthMask& mask_;
 };
 
-inline void draw_roi_box(MaskCanvas& canvas, const CenterDepthSample& sample)
+inline void DrawRoiBox(MaskCanvas& canvas, const CenterDepthSample& sample)
 {
     const int x = sample.roi.x;
     const int y = sample.roi.y;
     const int width = sample.roi.width;
     const int height = sample.roi.height;
-    canvas.rectangle(x - 1, y - 1, width + 2, 1, 16);
-    canvas.rectangle(x - 1, y + height, width + 2, 1, 16);
-    canvas.rectangle(x - 1, y, 1, height, 16);
-    canvas.rectangle(x + width, y, 1, height, 16);
-    canvas.rectangle(x, y, width, 1, 210);
-    canvas.rectangle(x, y + height - 1, width, 1, 210);
-    canvas.rectangle(x, y, 1, height, 210);
-    canvas.rectangle(x + width - 1, y, 1, height, 210);
+    canvas.Rectangle(x - 1, y - 1, width + 2, 1, 16);
+    canvas.Rectangle(x - 1, y + height, width + 2, 1, 16);
+    canvas.Rectangle(x - 1, y, 1, height, 16);
+    canvas.Rectangle(x + width, y, 1, height, 16);
+    canvas.Rectangle(x, y, width, 1, 210);
+    canvas.Rectangle(x, y + height - 1, width, 1, 210);
+    canvas.Rectangle(x, y, 1, height, 210);
+    canvas.Rectangle(x + width - 1, y, 1, height, 210);
 }
 
-inline void draw_label(MaskCanvas& canvas, const TextGeometry& text, const char* label)
+inline void DrawLabel(MaskCanvas& canvas, const TextGeometry& text, const char* label)
 {
     if (text.scale < 1)
         return;
-    canvas.rectangle(text.x - 4, text.y - 2, text.width + 8, text.height + 4, 16);
+    canvas.Rectangle(text.x - 4, text.y - 2, text.width + 8, text.height + 4, 16);
     for (int character = 0; character < text.characters; ++character)
     {
-        const auto rows = glyph(label[character]);
+        const auto rows = Glyph(label[character]);
         for (int row = 0; row < 7; ++row)
         {
             for (int column = 0; column < 5; ++column)
             {
                 if ((rows[row] & (1U << (4 - column))) != 0)
                 {
-                    canvas.rectangle(text.x + (character * 6 + column) * text.scale,
+                    canvas.Rectangle(text.x + (character * 6 + column) * text.scale,
                         text.y + row * text.scale, text.scale, text.scale, 210);
                 }
             }
@@ -251,11 +256,11 @@ inline void draw_label(MaskCanvas& canvas, const TextGeometry& text, const char*
     }
 }
 
-} // namespace center_depth_detail
+}  // namespace center_depth_detail
 
 // Both masks target only the depth half. The box exactly matches the sampled
 // region, and the metric distance label stays at the bottom of that half.
-inline std::array<CenterDepthMask, 2> make_center_depth_masks(
+inline std::array<CenterDepthMask, 2> MakeCenterDepthMasks(
     int panel_width, int height, const CenterDepthSample& sample)
 {
     if (panel_width < 2 || height < 2 || panel_width % 2 != 0 || height % 2 != 0 || sample.u < 0 ||
@@ -265,31 +270,31 @@ inline std::array<CenterDepthMask, 2> make_center_depth_masks(
     {
         throw std::invalid_argument("invalid center depth mask geometry");
     }
-    const auto expected = depth_roi_at(panel_width, height, sample.u, sample.v, sample.roi.width);
+    const auto expected = DepthRoiAt(panel_width, height, sample.u, sample.v, sample.roi.width);
     if (sample.roi.x != expected.x || sample.roi.y != expected.y)
         throw std::invalid_argument("depth HUD box differs from sampled ROI");
 
     std::array<CenterDepthMask, 2> masks;
     const int box_size = sample.roi.width;
-    center_depth_detail::initialize_mask(masks[0], sample.roi.x - 1, sample.roi.y - 1, box_size + 2,
+    center_depth_detail::InitializeMask(masks[0], sample.roi.x - 1, sample.roi.y - 1, box_size + 2,
         box_size + 2, panel_width, height);
     center_depth_detail::MaskCanvas box_canvas(masks[0]);
-    center_depth_detail::draw_roi_box(box_canvas, sample);
+    center_depth_detail::DrawRoiBox(box_canvas, sample);
 
     char label[64];
     if (sample.valid && std::isfinite(sample.z_m) && sample.z_m > 0.0F)
         std::snprintf(label, sizeof(label), "%.2f m", static_cast<double>(sample.z_m));
     else
         std::snprintf(label, sizeof(label), "-- m");
-    const auto text = center_depth_detail::label_geometry(panel_width, height, label, sample);
+    const auto text = center_depth_detail::LabelGeometry(panel_width, height, label, sample);
     if (text.scale > 0)
-        center_depth_detail::initialize_mask(
+        center_depth_detail::InitializeMask(
             masks[1], text.x - 4, text.y - 2, text.width + 8, text.height + 4, panel_width, height);
     center_depth_detail::MaskCanvas label_canvas(masks[1]);
-    center_depth_detail::draw_label(label_canvas, text, label);
+    center_depth_detail::DrawLabel(label_canvas, text, label);
     return masks;
 }
 
-} // namespace las2
+}  // namespace las2
 
-#endif // CENTER_DEPTH_OVERLAY_H
+#endif  // CENTER_DEPTH_OVERLAY_H

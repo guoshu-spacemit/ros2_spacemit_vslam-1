@@ -4,12 +4,13 @@
  */
 #include "camera_mpp_publisher.h"
 
-#include <filesystem> // NOLINT(build/c++17): This target requires C++17.
+#include <filesystem>  // NOLINT(build/c++17): This target requires C++17.
 #include <stdexcept>
 
 #include "ImuPublisher.h"
 #include "rclcpp_components/register_node_macro.hpp"
 #include "spacemit_camera/gpio_exposure.h"
+#include "stereo_frame_layout.h"
 #include "tf2_ros/static_transform_broadcaster.h"
 
 namespace camera_io
@@ -20,6 +21,7 @@ CameraMppPublisher::CameraMppPublisher(
     : AsyncLifecycleNode(node_name, options)
 {
     config_file_ = declare_parameter<std::string>("config_file", "");
+    declare_parameter<std::string>("left_eye_side", "config");
     input_file_override_ = declare_parameter<std::string>("input_file", "");
     file_packet_reader_ = declare_parameter<std::string>("file_packet_reader", "mpp");
     device_override_ = declare_parameter<std::string>("device", "");
@@ -32,7 +34,10 @@ CameraMppPublisher::CameraMppPublisher(
     file_start_ready_topic_ = declare_parameter<std::string>("file_start_ready_topic", "");
 }
 
-CameraMppPublisher::~CameraMppPublisher() { release_resources(); }
+CameraMppPublisher::~CameraMppPublisher()
+{
+    ReleaseResources();
+}
 
 CameraMppPublisher::CallbackReturn CameraMppPublisher::on_configure(const rclcpp_lifecycle::State&)
 {
@@ -44,7 +49,7 @@ CameraMppPublisher::CallbackReturn CameraMppPublisher::on_configure(const rclcpp
             throw std::runtime_error("config_file parameter is required");
         }
         fps_override_ = static_cast<int>(get_parameter("fps").as_int());
-        config_ = detail::load_config(config_file_, fps_override_);
+        config_ = detail::LoadConfig(config_file_, fps_override_);
         input_file_override_ = get_parameter("input_file").as_string();
         file_packet_reader_ = get_parameter("file_packet_reader").as_string();
         device_override_ = get_parameter("device").as_string();
@@ -73,21 +78,23 @@ CameraMppPublisher::CallbackReturn CameraMppPublisher::on_configure(const rclcpp
         }
         if (!config_.calibration_file.empty())
         {
-            calibration_ = camera_sdk::load_kalibr_calibration(config_.calibration_file);
+            calibration_ = camera_sdk::LoadKalibrCalibration(config_.calibration_file);
         }
-        prepare_configuration();
+        PrepareConfiguration();
         if (file_packet_reader_ != "mpp" && file_packet_reader_ != "libavformat")
             throw std::runtime_error("file_packet_reader must be mpp or libavformat");
-        if (direct_file_packets())
+        if (DirectFilePackets())
         {
-            if (!is_file_input() || config_.input_format != "mjpeg" || !config_.decode_enabled)
+            if (!IsFileInput() || config_.input_format != "mjpeg" || !config_.decode_enabled)
                 throw std::runtime_error(
                     "libavformat packet reader requires decoded MJPEG file input");
         }
-        validate_config();
+        ValidateConfig();
+        const auto left_eye_side = get_parameter("left_eye_side").as_string();
+        detail::ConfigureStereoLayout(config_, left_eye_side);
 
         file_start_ready_.store(file_start_ready_topic_.empty());
-        if (is_file_input() && !file_start_ready_topic_.empty())
+        if (IsFileInput() && !file_start_ready_topic_.empty())
         {
             const auto ready_qos = rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local();
             file_start_ready_sub_ =
@@ -101,7 +108,7 @@ CameraMppPublisher::CallbackReturn CameraMppPublisher::on_configure(const rclcpp
                         file_start_ready_.store(true);
                         try
                         {
-                            start_file_input_if_ready();
+                            StartFileInputIfReady();
                         }
                         catch (const std::exception& error)
                         {
@@ -111,42 +118,47 @@ CameraMppPublisher::CallbackReturn CameraMppPublisher::on_configure(const rclcpp
                     });
         }
 
+        if (config_.decode_enabled && config_.left.crop.width > 0)
+        {
+            RCLCPP_INFO(get_logger(), "stereo left_eye_side=%s left_crop_x=%d right_crop_x=%d",
+                left_eye_side.c_str(), config_.left.crop.x, config_.right.crop.x);
+        }
         if (config_.decode_enabled && !config_.full_only)
         {
             left_pub_ = create_publisher<mpp_msgs::msg::MppVideoFrameDesc>(
-                config_.left.topic, publication_qos());
+                config_.left.topic, PublicationQos());
             right_pub_ = create_publisher<mpp_msgs::msg::MppVideoFrameDesc>(
-                config_.right.topic, publication_qos());
+                config_.right.topic, PublicationQos());
         }
         if (config_.full_enabled)
         {
             full_pub_ = create_publisher<mpp_msgs::msg::MppVideoFrameDesc>(
-                config_.full.topic, publication_qos());
+                config_.full.topic, PublicationQos());
         }
         if (config_.compressed_enabled)
         {
             compressed_pub_ = create_publisher<mpp_msgs::msg::MppVideoFrameDesc>(
-                config_.compressed.topic, publication_qos());
+                config_.compressed.topic, PublicationQos());
         }
         if (calibration_ && config_.decode_enabled)
         {
-            left_camera_info_ = make_camera_info(calibration_->cameras[0], config_.left);
-            right_camera_info_ = make_camera_info(calibration_->cameras[1], config_.right);
+            left_camera_info_ = MakeCameraInfo(calibration_->cameras[0], config_.left);
+            right_camera_info_ = MakeCameraInfo(calibration_->cameras[1], config_.right);
             left_info_pub_ = create_publisher<sensor_msgs::msg::CameraInfo>(
-                config_.left.camera_info_topic, publication_qos());
+                config_.left.camera_info_topic, PublicationQos());
             right_info_pub_ = create_publisher<sensor_msgs::msg::CameraInfo>(
-                config_.right.camera_info_topic, publication_qos());
-            publish_calibration_transforms();
+                config_.right.camera_info_topic, PublicationQos());
+            PublishCalibrationTransforms();
         }
-        initialize_imu();
-        open_pipeline();
+        InitializeImu();
+        OpenPipeline();
 
         RCLCPP_INFO(get_logger(),
             "configured %s: input=%s (%s) %dx%d@%d -> left=%s %dx%d "
             "right=%s %dx%d "
             "timestamp=%s imu_raw=%s imu_fused=%s imu_rate=%.1fHz "
             "imu_domain=%d(%s) calibration=%s",
-            config_file_.c_str(), config_.input_type.c_str(), input_description().c_str(),
+            config_file_.c_str(), config_.input_type.c_str(), InputDescription().c_str(),
             config_.width, config_.height, config_.fps, config_.left.topic.c_str(),
             config_.left.output_width, config_.left.output_height, config_.right.topic.c_str(),
             config_.right.output_width, config_.right.output_height,
@@ -161,7 +173,7 @@ CameraMppPublisher::CallbackReturn CameraMppPublisher::on_configure(const rclcpp
     catch (const std::exception& error)
     {
         RCLCPP_ERROR(get_logger(), "configure failed: %s", error.what());
-        release_resources();
+        ReleaseResources();
         return CallbackReturn::FAILURE;
     }
 }
@@ -176,14 +188,14 @@ CameraMppPublisher::CallbackReturn CameraMppPublisher::on_activate(const rclcpp_
                 throw std::runtime_error("GPIO synchronization requires system ROS time");
             gpio_sync_ = std::make_unique<camera_sdk::GpioExposure>(
                 config_.gpio_chip, config_.gpio_line, config_.gpio_active_low, config_.gpio_match);
-            auto offset = gpio_clock_offset();
+            auto offset = GpioClockOffset();
             if (!offset)
                 throw std::runtime_error("unable to sample ROS/monotonic clocks within 100us");
             gpio_ros_offset_ns_ = *offset;
             if (config_.startup_alignment.enabled)
             {
                 startup_alignment_ = std::make_unique<camera_sdk::StartupAlignment>(
-                    config_.startup_alignment, camera_sdk::open_v4l2_exposure(config_.device),
+                    config_.startup_alignment, camera_sdk::OpenV4l2Exposure(config_.device),
                     [this](const std::string& message)
                     { RCLCPP_INFO(get_logger(), "GPIO startup alignment: %s", message.c_str()); });
             }
@@ -196,19 +208,19 @@ CameraMppPublisher::CallbackReturn CameraMppPublisher::on_activate(const rclcpp_
             return CallbackReturn::FAILURE;
         }
     }
-    reset_capture_stats();
-    if (is_file_input())
+    ResetCaptureStats();
+    if (IsFileInput())
     {
         file_playback_active_.store(true);
         try
         {
-            start_file_input_if_ready();
+            StartFileInputIfReady();
         }
         catch (const std::exception& error)
         {
             file_playback_active_.store(false);
             capture_running_.store(false);
-            stop_capture();
+            StopCapture();
             RCLCPP_ERROR(get_logger(), "playback activation failed: %s", error.what());
             return CallbackReturn::FAILURE;
         }
@@ -218,11 +230,11 @@ CameraMppPublisher::CallbackReturn CameraMppPublisher::on_activate(const rclcpp_
         capture_running_.store(true);
         if (config_.compressed_enabled)
         {
-            compressed_thread_ = std::thread(&CameraMppPublisher::compressed_capture_loop, this);
+            compressed_thread_ = std::thread(&CameraMppPublisher::CompressedCaptureLoop, this);
         }
         if (config_.decode_enabled)
         {
-            decode_thread_ = std::thread(&CameraMppPublisher::decode_loop, this);
+            decode_thread_ = std::thread(&CameraMppPublisher::DecodeLoop, this);
         }
     }
     const char* pipeline = "asynchronous compressed UVC passthrough";
@@ -235,43 +247,42 @@ CameraMppPublisher::CallbackReturn CameraMppPublisher::on_activate(const rclcpp_
         pipeline = "event-driven VDEC output";
     }
     RCLCPP_INFO(get_logger(), "%s activated (%s%s)",
-        is_file_input() ? "MP4 playback" : "camera capture", pipeline,
-        is_file_input() && !file_start_ready_.load() ? ", waiting for ready event" : "");
+        IsFileInput() ? "MP4 playback" : "camera capture", pipeline,
+        IsFileInput() && !file_start_ready_.load() ? ", waiting for ready event" : "");
     return CallbackReturn::SUCCESS;
 }
 
 CameraMppPublisher::CallbackReturn CameraMppPublisher::on_deactivate(const rclcpp_lifecycle::State&)
 {
     file_playback_active_.store(false);
-    stop_file_input();
-    stop_capture();
-    RCLCPP_INFO(
-        get_logger(), "%s deactivated", is_file_input() ? "MP4 playback" : "camera capture");
+    StopFileInput();
+    StopCapture();
+    RCLCPP_INFO(get_logger(), "%s deactivated", IsFileInput() ? "MP4 playback" : "camera capture");
     return CallbackReturn::SUCCESS;
 }
 
 CameraMppPublisher::CallbackReturn CameraMppPublisher::on_cleanup(const rclcpp_lifecycle::State&)
 {
-    release_resources();
+    ReleaseResources();
     return CallbackReturn::SUCCESS;
 }
 
 CameraMppPublisher::CallbackReturn CameraMppPublisher::on_shutdown(const rclcpp_lifecycle::State&)
 {
-    release_resources();
+    ReleaseResources();
     return CallbackReturn::SUCCESS;
 }
 
 CameraMppPublisher::CallbackReturn CameraMppPublisher::on_error(const rclcpp_lifecycle::State&)
 {
-    release_resources();
+    ReleaseResources();
     return CallbackReturn::SUCCESS;
 }
 
-void CameraMppPublisher::release_resources() noexcept
+void CameraMppPublisher::ReleaseResources() noexcept
 {
-    stop_capture();
-    close_pipeline();
+    StopCapture();
+    ClosePipeline();
     static_tf_broadcaster_.reset();
     imu_fused_pub_.reset();
     imu_raw_pub_.reset();
@@ -288,7 +299,7 @@ void CameraMppPublisher::release_resources() noexcept
     calibration_.reset();
 }
 
-void CameraMppPublisher::require_ok(S32 result, const char* operation)
+void CameraMppPublisher::RequireOk(S32 result, const char* operation)
 {
     if (result != 0)
     {
@@ -296,6 +307,6 @@ void CameraMppPublisher::require_ok(S32 result, const char* operation)
     }
 }
 
-} // namespace camera_io
+}  // namespace camera_io
 
 RCLCPP_COMPONENTS_REGISTER_NODE(camera_io::CameraMppPublisher)

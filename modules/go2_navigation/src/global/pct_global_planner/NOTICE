@@ -1,0 +1,100 @@
+PCT native multilayer A* integration for SCAN-Planner
+
+Vendored source: https://github.com/yagami-light7/PCT-SCAN-ROS2
+Fixed revision: 1cf45a1c12ca785ce533293302be09d51daf0ccb
+Copyright 2026 PCT-SCAN-ROS2 contributors.
+ROS 2 port: https://github.com/2473o/PCT_planner/tree/feat/ros2pkg
+Original PCT: https://github.com/byangw/PCT_planner
+Copyright (c) 2024 Bowen Yang and Jie Cheng; GPL-2.0-or-later.
+Original notice is retained at vendor/pct/NOTICE.
+
+The files in vendor/pct/a_star, vendor/pct/map_manager, and
+vendor/pct/common/data_types.h are derived from PCT's native sources.
+The multilayer gateway selection, search cost, and elevation map are retained.
+Local changes reset A* state after failed requests and use a 64-bit height hash.
+An optional local surface-adjacency mode enumerates neighboring cells across
+all elevation layers, requires actual ground-height continuity and costs at or
+below the configured threshold, and identifies search states by layer and XY.
+This modifies adjacency in the same PCT native A*, retaining its heuristic,
+step-cost equations and DenseElevationMap. It is disabled by default; original
+gateway behavior remains the default. It certifies neither robot footprint
+clearance nor physical stair execution.
+The Python bridge derives tomogram layout, gateway rules, and coordinate
+conversions from PCT and PCT-SCAN-ROS2. It is GPL-2.0-or-later.
+The CPU tomography stages in pct_global_planner/_cpu_tomography.py are copied
+from scripts/generate_pct_tomogram.py at the fixed revision above. They retain
+PCT ground/ceiling slicing, slope/step/headroom traversal costs, cost inflation,
+and layer simplification. Local input/output code reads uncompressed PCD and
+writes safe NPZ without CUDA or Open3D. This remains an offline pipeline over
+a registered point cloud with observed ground, not live SLAM.
+The bundled native sources cover A* search and the dense elevation map.
+SCAN-Planner provides local trajectory optimization.
+
+Go2 integration and redistribution
+----------------------------------
+
+The PCT global planner package is distributed under GPL-2.0-or-later.
+See LICENSE for the GPL version 2 text and vendor/pct/NOTICE for the
+original authors' notice and the earlier SCAN-Planner modifications.
+The previous package maintainer credit was SCAN-Planner maintainers.
+SpacemiT's robot_team maintains this SDK integration.
+
+The following entries supplement the upstream and porting notices above.
+The import date identifies the first recorded Go2 snapshot of the indicated
+files. Changes documented at release may predate the release snapshot.
+
+2026-10-20  The SCAN-Planner port recorded changes to A* request state,
+            height hashing and surface adjacency in vendor/pct/NOTICE.
+2026-11-23  Go2 imported the PCT native sources, Python bridge and CPU
+            tomography stages. The latter retain _round_like_c and
+            cpu_point2map from the fixed revision above. Local code handles
+            point-cloud input, NPZ output and ROS 2 planning requests.
+2026-11-27  The ROS 2 node retained the last successful route across failed
+            requests and requests still being planned.
+2026-11-30  The planner gained soft obstacle costs, cost-aware smoothing
+            and selection of a reachable map elevation for a 2D goal.
+            The native bindings and A* search expose the selection query.
+2026-12-01  Distance-based obstacle inflation and an optional step cost
+            floor allow native search to use small positive penalties.
+2026-12-19  The SDK integration added explicit license and modification
+            notices and updated the package maintainer. This snapshot
+            includes the native Python cross-build rules, C++ formatting,
+            file headers, header guards and an explicit <cassert> include.
+2026-12-20  SpacemiT updated Python and C++ formatting, header guards and
+            validation naming and made the A* constructor explicit.
+2026-12-21  SpacemiT corrected the dates for those changes and included
+            the pybind11 license in the native extension's installation.
+
+For commercial use the original authors ask users to contact Bowen Yang.
+See https://github.com/byangw/PCT_planner#license for the contact details.
+
+Native extension dependencies
+-----------------------------
+
+The _native module builds against external pybind11 and Eigen headers.
+Paths in vendor/pct/NOTICE describe the original PCT distribution. This
+package does not vendor pybind11, GTSAM or OSQP. The pybind11 license
+for the builds checked with versions 2.11.1 and 3.0.1 is included in
+pybind11_bsd.txt alongside this notice. Check the actual dependency
+versions and any additional notices when redistributing a build.
+
+Copyright notices in the pybind11 headers used by these builds:
+
+Copyright (c) 2016 Wenzel Jakob <wenzel.jakob@epfl.ch>
+Copyright (c) 2017 Wenzel Jakob <wenzel.jakob@epfl.ch>
+Copyright (c) 2017 Jason Rhinelander <jason@imaginary.ca>
+Copyright (c) 2023 Dustin Spicuzza <dustin@virtualroadside.com>
+Copyright (c) 2016-2024 The Pybind Development Team.
+Copyright (c) 2016-2025 The Pybind Development Team.
+Copyright (c) 2020-2024 The Pybind Development Team.
+Copyright (c) 2021 The Pybind Development Team.
+Copyright (c) 2024 The Pybind Development Team.
+Copyright (c) 2024-2025 The Pybind Development Team.
+Copyright (c) 2022-2025 The pybind Community.
+Copyright (c) 2023 The pybind Community.
+Copyright (c) 2024 The pybind Community.
+
+For Eigen code under MPL-2.0, provide recipients the matching source or
+explain how to obtain that source, including any distribution patches.
+Upstream source and license files are available by version at
+https://gitlab.com/libeigen/eigen/-/tags

@@ -20,15 +20,17 @@
 #include "vdec/vdec_api.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
-#include <filesystem> // NOLINT(build/c++17): This target requires C++17.
+#include <filesystem>  // NOLINT(build/c++17): This target requires C++17.
 #include <fstream>
 #include <limits>
 #include <linux/dma-buf.h>
 #include <sstream>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -66,6 +68,7 @@ public:
         declare_parameter<double>("replay_timeout_sec", 30.0);
         declare_parameter<bool>("replay_publish_full", false);
         declare_parameter<bool>("replay_realtime", false);
+        declare_parameter<double>("replay_speed", 1.0);
         declare_parameter<std::string>("replay_display_ready_topic", "");
         declare_parameter<int>("replay_prefeed_frames", 4);
         declare_parameter<int>("replay_imu_lookahead_frames", 4);
@@ -86,9 +89,11 @@ public:
             rclcpp::QoS(1).reliable().transient_local());
     }
 
-    ~SessionReplayPublisher() override { stop(); }
-    int exit_code() const { return exit_code_.load(); }
-    void stop_and_join() noexcept { stop(); }
+    ~SessionReplayPublisher() override { Stop(); }
+
+    int ExitCode() const { return exit_code_.load(); }
+
+    void StopAndJoin() noexcept { Stop(); }
 
 protected:
     using Steady = std::chrono::steady_clock;
@@ -103,6 +108,13 @@ protected:
                 throw std::runtime_error("output_directory must exist with no replay_summary.json");
             output_valid_ = true;
             realtime_ = get_parameter("replay_realtime").as_bool();
+            replay_speed_ = get_parameter("replay_speed").as_double();
+            if (!std::isfinite(replay_speed_) || replay_speed_ <= 0.0)
+            {
+                RCLCPP_WARN(get_logger(),
+                    "replay_speed must be finite and positive, got %.3f; using 1.0", replay_speed_);
+                replay_speed_ = 1.0;
+            }
             fast_forward_sec_ = get_parameter("replay_fast_forward_sec").as_double();
             if (!std::isfinite(fast_forward_sec_) || fast_forward_sec_ < 1e-9 ||
                 fast_forward_sec_ > 86400.0)
@@ -131,7 +143,7 @@ protected:
             if (prefeed_ < 1 || lookahead_ < 0 || prefeed_ + lookahead_ > 48)
                 throw std::runtime_error(
                     "invalid replay prefeed/lookahead bound (sum must be <=48)");
-            load_source();
+            LoadSource();
             publish_imu_ = get_parameter("replay_publish_imu").as_bool();
             require_pose_subscriber_ = get_parameter("replay_require_pose_subscriber").as_bool();
             const auto requested_inflight = get_parameter("replay_max_inflight").as_int();
@@ -141,7 +153,7 @@ protected:
             const auto pose_file = get_parameter("replay_pose_file").as_string();
             if (!pose_file.empty())
             {
-                poses_ = replay::read_poses(pose_file, targets_);
+                poses_ = replay::ReadPoses(pose_file, targets_);
                 pose_frame_id_ = get_parameter("replay_pose_frame_id").as_string();
                 pose_child_frame_id_ = get_parameter("replay_pose_child_frame_id").as_string();
                 if (pose_frame_id_.empty() || pose_child_frame_id_.empty())
@@ -158,7 +170,7 @@ protected:
                 if (publish_imu_ || poses_.empty() || realtime_ ||
                     !get_parameter("replay_publish_full").as_bool())
                     throw std::runtime_error("multi-inflight replay requires frozen poses, "
-                                                "full images, IMU disabled and realtime=false");
+                                            "full images, IMU disabled and realtime=false");
                 window_ = std::make_unique<replay::AckWindow>(targets_, max_inflight_, timeout_);
             }
             const auto completion_topic = get_parameter("replay_completion_topic").as_string();
@@ -175,7 +187,7 @@ protected:
                         std::lock_guard<std::mutex> lock(mutex_);
                         try
                         {
-                            completion_gate_->receive(message->data, Steady::now());
+                            completion_gate_->Receive(message->data, Steady::now());
                         }
                         catch (const std::exception& error)
                         {
@@ -184,12 +196,12 @@ protected:
                         cv_.notify_all();
                     });
             }
-            prepare_capture();
+            PrepareCapture();
             auto qos = rclcpp::QoS(max_inflight_ > 1 ? 256 : 16).reliable().transient_local();
             ack_ = create_subscription<std_msgs::msg::String>(
                 get_parameter("replay_ack_topic").as_string(), qos,
                 [this](std_msgs::msg::String::ConstSharedPtr message)
-                { receive_ack(message->data); });
+                { ReceiveAck(message->data); });
             if (publish_imu_)
                 imu_ack_ = create_subscription<std_msgs::msg::String>(
                     get_parameter("replay_imu_ack_topic").as_string(),
@@ -199,7 +211,7 @@ protected:
                         std::lock_guard<std::mutex> lock(mutex_);
                         try
                         {
-                            imu_received_ = std::max(imu_received_, replay::number(message->data));
+                            imu_received_ = std::max(imu_received_, replay::Number(message->data));
                         }
                         catch (const std::exception& error)
                         {
@@ -229,31 +241,31 @@ protected:
                     std::lock_guard<std::mutex> lock(mutex_);
                     const auto stamp =
                         acknowledged_ ? targets_[acknowledged_ - 1].stamp : targets_.front().stamp;
-                    if (!control_.command(
+                    if (!control_.Command(
                             message->data, stamp, targets_.back().stamp, fast_forward_ns_))
                     {
                         RCLCPP_WARN(get_logger(), "Replay command '%s' ignored in %s",
-                            message->data.c_str(), control_.name());
+                            message->data.c_str(), control_.Name());
                         return;
                     }
                     reanchor_ = true;
-                    publish_control_locked();
+                    PublishControlLocked();
                     cv_.notify_all();
                 });
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                publish_control_locked();
+                PublishControlLocked();
             }
             return CallbackReturn::SUCCESS;
         }
         catch (const std::exception& error)
         {
-            finish(error.what());
+            Finish(error.what());
             return CallbackReturn::FAILURE;
         }
     }
 
-    void prepare_configuration() override
+    void PrepareConfiguration() override
     {
         time_alignment_ = camera_sdk::KalibrTimeAlignment{};
         if (calibration_ && !calibration_->cameras.empty())
@@ -262,7 +274,7 @@ protected:
         RCLCPP_INFO(get_logger(),
             "Replay Kalibr timing: cam0.timeshift_cam_imu=%" PRId64
             "ns; raw IMU coverage = image timestamp + shift",
-            time_alignment_.shift_ns());
+            time_alignment_.GetShiftNs());
         // A snapshot may describe a live UVC source. Replay never opens it.
         config_.input_type = "file";
         config_.input_file = video_.string();
@@ -274,21 +286,21 @@ protected:
         config_.full_enabled = get_parameter("replay_publish_full").as_bool();
         if (original_mp4_ && source_timestamp_reference_ != config_.timestamp_source)
             throw std::runtime_error("source manifest exposure reference disagrees "
-                                        "with camera configuration");
+                                    "with camera configuration");
         if (!config_.decode_enabled || config_.full_only || !config_.metadata_enabled ||
             !config_.imu_enabled ||
             (config_.timestamp_source != "embedded_exposure_start" &&
                 config_.timestamp_source != "embedded_exposure_midpoint") ||
             config_.input_format != "mjpeg")
             throw std::runtime_error("session replay requires MJPEG stereo with "
-                                        "embedded exposure timestamps and IMU");
+                                    "embedded exposure timestamps and IMU");
         config_.decoder_buffer_count =
             std::max(config_.decoder_buffer_count, prefeed_ + lookahead_ + 4);
         if (window_)
         {
             if (config_.max_exported_pairs < max_inflight_)
                 throw std::runtime_error("buffers.max_exported_pairs must cover "
-                                            "replay_max_inflight");
+                                        "replay_max_inflight");
             const auto minimum = prefeed_ + lookahead_ + max_inflight_ + 4;
             if (minimum > 64)
                 throw std::runtime_error("frozen replay window exceeds VDEC's 64 buffer bound");
@@ -305,9 +317,9 @@ protected:
             std::filesystem::exists(session_ / "recorder.json"))
         {
             boost::property_tree::ptree recorder, recorded_camera;
-            boost::property_tree::read_json(session_path("camera.json").string(), recorded_camera);
+            boost::property_tree::read_json(SessionPath("camera.json").string(), recorded_camera);
             const auto topic = recorded_camera.get<std::string>("imu.raw.ros_topic");
-            boost::property_tree::read_json(session_path("recorder.json").string(), recorder);
+            boost::property_tree::read_json(SessionPath("recorder.json").string(), recorder);
             if (const auto imus = recorder.get_child_optional("imus"))
             {
                 for (const auto& entry : *imus)
@@ -318,7 +330,7 @@ protected:
                         if (imu_sidecar_)
                             throw std::runtime_error("ambiguous raw IMU sidecar");
                         imu_sidecar_ = std::make_unique<replay::EmbeddedImuSidecar>(
-                            session_path(entry.second.get<std::string>("name") + "_imu.txt")
+                            SessionPath(entry.second.get<std::string>("name") + "_imu.txt")
                                 .string());
                     }
                 }
@@ -326,12 +338,12 @@ protected:
         }
     }
 
-    rclcpp::QoS publication_qos() const override
+    rclcpp::QoS PublicationQos() const override
     {
         return rclcpp::QoS(max_inflight_ > 1 ? 64 : 16).reliable();
     }
 
-    void initialize_imu() override
+    void InitializeImu() override
     {
         if (!publish_imu_)
             return;
@@ -344,10 +356,12 @@ protected:
                 *this, config_.imu_fused_ros_topic, rclcpp::QoS(64).reliable());
         }
     }
-    bool raw_imu_enabled() const override { return bool(raw_); }
-    bool fused_imu_enabled() const override { return bool(fused_); }
 
-    bool write_imu(my_sensor_msgs::msg::Imu& source, bool fused) override
+    bool IsRawImuEnabled() const override { return bool(raw_); }
+
+    bool IsFusedImuEnabled() const override { return bool(fused_); }
+
+    bool WriteImu(my_sensor_msgs::msg::Imu& source, bool fused) override
     {
         // Validate the complete camera tail, but do not fill VIO's bounded
         // pending IMU queue after its final Track has already completed.
@@ -359,7 +373,7 @@ protected:
             const auto stamp =
                 static_cast<std::uint64_t>(message.header.stamp.sec) * 1000000000ULL +
                 message.header.stamp.nanosec;
-            imu_sidecar_->verify(stamp,
+            imu_sidecar_->Verify(stamp,
                 {static_cast<float>(message.angular_velocity.x),
                     static_cast<float>(message.angular_velocity.y),
                     static_cast<float>(message.angular_velocity.z),
@@ -371,51 +385,103 @@ protected:
         return true;
     }
 
-    void open_pipeline() override
+    void OpenPipeline() override
     {
-        require_ok(SYS_Init(), "SYS_Init");
+        RequireOk(SYS_Init(), "SYS_Init");
         sys_initialized_ = true;
-        require_ok(VB_Init(), "VB_Init");
+        RequireOk(VB_Init(), "VB_Init");
         vb_initialized_ = true;
-        require_ok(VDEC_Init(), "VDEC_Init");
-        vdec_initialized_ = true;
-        open_decoder();
+        // Right after boot, or while a previous process still holds the Linlon VDEC
+        // node, the decoder probe can come back empty and init fails. That used to
+        // kill the whole replay (and, through ros2 launch, the entire pipeline), so
+        // retry briefly here before giving up.
+        {
+            constexpr int kDecoderAttempts = 4;
+            S32 vdec_result = -1;
+            for (int attempt = 1; attempt <= kDecoderAttempts; ++attempt)
+            {
+                vdec_result = VDEC_Init();
+                if (vdec_result == 0)
+                    break;
+                RCLCPP_WARN(get_logger(), "VDEC_Init failed (attempt %d/%d), retrying", attempt,
+                    kDecoderAttempts);
+                std::this_thread::sleep_for(std::chrono::milliseconds(800));
+            }
+            if (vdec_result != 0)
+                throw std::runtime_error(
+                    "VDEC_Init failed after repeated attempts (decoder node busy or missing)");
+            vdec_initialized_ = true;
+
+            bool decoder_ready = false;
+            for (int attempt = 1; attempt <= kDecoderAttempts; ++attempt)
+            {
+                try
+                {
+                    OpenDecoder();
+                    decoder_ready = true;
+                    break;
+                }
+                catch (const std::exception& error)
+                {
+                    RCLCPP_WARN(get_logger(), "decoder open failed (attempt %d/%d): %s", attempt,
+                        kDecoderAttempts, error.what());
+                    if (vdec_enabled_)
+                    {
+                        (void)VDEC_DisableChn(vdec_channel_id_);
+                        vdec_enabled_ = false;
+                    }
+                    if (vdec_created_)
+                    {
+                        (void)VDEC_DestroyChn(vdec_channel_id_);
+                        vdec_created_ = false;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+                }
+            }
+            if (!decoder_ready)
+                throw std::runtime_error(
+                    "decoder channel could not be created after repeated attempts");
+        }
         if (config_.decoder_input_pool.enabled)
         {
             demux_source_ = {MPP_ID_DEMUX, 0, kDemuxChn};
             vdec_sink_ = {MPP_ID_VDEC, 0, vdec_channel_id_};
-            require_ok(
+            RequireOk(
                 SYS_Bind(&demux_source_, &vdec_sink_), "SYS_Bind(offline original packets->VDEC)");
             demux_vdec_bound_ = true;
-            configure_input_pool(demux_source_, vdec_sink_);
+            ConfigureInputPool(demux_source_, vdec_sink_);
         }
-        open_eye_pool();
+        OpenEyePool();
     }
 
     CallbackReturn on_activate(const rclcpp_lifecycle::State&) override
     {
-        reset_capture_stats();
-        worker_ = std::thread([this] { run(); });
+        ResetCaptureStats();
+        worker_ = std::thread([this] { Run(); });
         return CallbackReturn::SUCCESS;
     }
+
     CallbackReturn on_deactivate(const rclcpp_lifecycle::State& state) override
     {
-        stop();
+        Stop();
         return CameraMppPublisher::on_deactivate(state);
     }
+
     CallbackReturn on_cleanup(const rclcpp_lifecycle::State& state) override
     {
-        stop();
+        Stop();
         return CameraMppPublisher::on_cleanup(state);
     }
+
     CallbackReturn on_shutdown(const rclcpp_lifecycle::State& state) override
     {
-        stop();
+        Stop();
         return CameraMppPublisher::on_shutdown(state);
     }
+
     CallbackReturn on_error(const rclcpp_lifecycle::State& state) override
     {
-        stop();
+        Stop();
         return CameraMppPublisher::on_error(state);
     }
 
@@ -425,19 +491,24 @@ private:
         VideoFrameInfo frame{};
         S32 channel;
         std::size_t index;
+
         Decoded(S32 ch, std::size_t i) : channel(ch), index(i) {}
+
         ~Decoded()
         {
             if (frame.ulBufferId)
                 (void)VDEC_ReleaseFrame(channel, frame.ulBufferId);
         }
+
         Decoded(const Decoded&) = delete;
         Decoded& operator=(const Decoded&) = delete;
     };
+
     struct Input
     {
         AVFormatContext* format{avformat_alloc_context()};
         AVPacket* packet{av_packet_alloc()};
+
         ~Input()
         {
             av_packet_free(&packet);
@@ -445,7 +516,7 @@ private:
         }
     };
 
-    void load_source()
+    void LoadSource()
     {
         const auto source = get_parameter("offline_source_manifest").as_string();
         const auto session = get_parameter("session_directory").as_string();
@@ -476,13 +547,13 @@ private:
             };
             video_ = source_path("video");
             source_video_sha256_ = manifest.get<std::string>("video_sha256", "");
-            targets_ = replay::read_targets(source_path("targets").string());
-            frames_ = replay::read_camera(source_path("timestamps").string());
+            targets_ = replay::ReadTargets(source_path("targets").string());
+            frames_ = replay::ReadCamera(source_path("timestamps").string());
             for (const auto& frame : frames_)
                 if (frame.adjusted)
                     throw std::runtime_error(
                         "original MP4 index must preserve unadjusted source PTS");
-            if (!replay::associate(frames_, targets_))
+            if (!replay::Associate(frames_, targets_))
                 throw std::runtime_error("original MP4 index does not contain every exact target");
             original_mp4_ = true;
             return;
@@ -490,7 +561,7 @@ private:
         session_ = std::filesystem::canonical(session);
         if (session_ == std::filesystem::canonical(output_))
             throw std::runtime_error("output_directory must differ from source session");
-        targets_ = replay::read_targets((session_ / "vio_frames.csv").string());
+        targets_ = replay::ReadTargets((session_ / "vio_frames.csv").string());
         boost::property_tree::ptree manifest;
         boost::property_tree::read_json((session_ / "manifest.json").string(), manifest);
         if (manifest.get<int>("format_version") != 1)
@@ -502,8 +573,8 @@ private:
             if (!name.empty() && camera.get<std::string>("name") != name)
                 continue;
             auto candidate =
-                replay::read_camera(session_path(camera.get<std::string>("timestamps")).string());
-            if (!replay::associate(candidate, targets_))
+                replay::ReadCamera(SessionPath(camera.get<std::string>("timestamps")).string());
+            if (!replay::Associate(candidate, targets_))
                 continue;
             if (!frames_.empty())
                 throw std::runtime_error("ambiguous session camera; set session_camera_name");
@@ -511,13 +582,13 @@ private:
                 camera.get<std::string>("container") != "matroska")
                 throw std::runtime_error("session replay requires original MJPEG Matroska");
             frames_ = std::move(candidate);
-            video_ = session_path(camera.get<std::string>("video"));
+            video_ = SessionPath(camera.get<std::string>("video"));
         }
         if (frames_.empty())
             throw std::runtime_error("no camera index contains every exact VIO target");
     }
 
-    void prepare_capture()
+    void PrepareCapture()
     {
         const auto directory = get_parameter("offline_capture_directory").as_string();
         if (directory.empty())
@@ -543,7 +614,7 @@ private:
         capture_pairs_.flush();
     }
 
-    static void cache_read(int fd, bool start)
+    static void CacheRead(int fd, bool start)
     {
         dma_buf_sync sync{};
         sync.flags = (start ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END) | DMA_BUF_SYNC_READ;
@@ -559,14 +630,14 @@ private:
     // The producer still owns the VB export. Copy synchronously before advancing
     // to another target; no consumer token is retained beyond its
     // acknowledgement.
-    std::pair<VideoFrameInfo, std::vector<std::uint8_t>> capture_eye(UL handle)
+    std::pair<VideoFrameInfo, std::vector<std::uint8_t>> CaptureEye(UL handle)
     {
         VideoFrameInfo info{};
         void* address = nullptr;
         S32 fd = -1;
-        require_ok(VB_GetFrameInfo(handle, &info), "VB_GetFrameInfo(capture)");
-        require_ok(VB_GetDmaBufFd(handle, &fd), "VB_GetDmaBufFd(capture)");
-        require_ok(VB_GetVirAddr(handle, &address), "VB_GetVirAddr(capture)");
+        RequireOk(VB_GetFrameInfo(handle, &info), "VB_GetFrameInfo(capture)");
+        RequireOk(VB_GetDmaBufFd(handle, &fd), "VB_GetDmaBufFd(capture)");
+        RequireOk(VB_GetVirAddr(handle, &address), "VB_GetVirAddr(capture)");
         const auto width = info.stCommFrameInfo.u32Width;
         const auto height = info.stCommFrameInfo.u32Height;
         const auto stride = info.stVFrame.u32PlaneStride[0];
@@ -579,7 +650,7 @@ private:
         std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height);
         try
         {
-            cache_read(fd, true);
+            CacheRead(fd, true);
         }
         catch (...)
         {
@@ -592,7 +663,7 @@ private:
                 source + static_cast<std::size_t>(row) * stride, width);
         try
         {
-            cache_read(fd, false);
+            CacheRead(fd, false);
         }
         catch (...)
         {
@@ -602,14 +673,14 @@ private:
         return {info, std::move(pixels)};
     }
 
-    void capture_pair(const replay::Frame& row)
+    void CapturePair(const replay::Frame& row)
     {
         if (capture_.empty() || row.id % capture_every_ != 0)
             return;
         if (exports_.empty() || !exports_.back().left_handle || !exports_.back().right_handle)
             throw std::runtime_error("offline capture has no retained stereo pair");
-        const auto left = capture_eye(exports_.back().left_handle);
-        const auto right = capture_eye(exports_.back().right_handle);
+        const auto left = CaptureEye(exports_.back().left_handle);
+        const auto right = CaptureEye(exports_.back().right_handle);
         if (left.first.stCommFrameInfo.u32Width != right.first.stCommFrameInfo.u32Width ||
             left.first.stCommFrameInfo.u32Height != right.first.stCommFrameInfo.u32Height ||
             left.first.stCommFrameInfo.ePixelFormat != right.first.stCommFrameInfo.ePixelFormat)
@@ -645,7 +716,7 @@ private:
         captured_bytes_ += left.second.size() + right.second.size();
     }
 
-    void publish_pose(std::size_t index)
+    void PublishPose(std::size_t index)
     {
         if (!pose_pub_)
             return;
@@ -664,7 +735,7 @@ private:
         pose_pub_->publish(message);
     }
 
-    std::filesystem::path session_path(const std::string& relative) const
+    std::filesystem::path SessionPath(const std::string& relative) const
     {
         const auto path = std::filesystem::canonical(session_ / relative);
         const auto inside = path.lexically_relative(session_);
@@ -672,27 +743,30 @@ private:
             throw std::runtime_error("invalid session file path");
         return path;
     }
-    void check() const
+
+    void Check() const
     {
         if (stopping_.load() || !rclcpp::ok())
             throw std::runtime_error("replay interrupted");
     }
-    void check_locked() const
+
+    void CheckLocked() const
     {
-        check();
+        Check();
         if (!peer_error_.empty())
             throw std::runtime_error(peer_error_);
         if (window_)
-            window_->check_timeout(Steady::now());
+            window_->CheckTimeout(Steady::now());
     }
+
     template <class Predicate>
-    void wait(Predicate predicate, const std::string& what, bool pause_aware = false)
+    void Wait(Predicate predicate, const std::string& what, bool pause_aware = false)
     {
         auto deadline = Steady::now() + timeout_;
         std::unique_lock<std::mutex> lock(mutex_);
         while (!predicate())
         {
-            check_locked();
+            CheckLocked();
             const auto before = Steady::now();
             const bool suspended = pause_aware && pause_announced_;
             if (!suspended && before >= deadline)
@@ -703,15 +777,15 @@ private:
             if (suspended)
                 deadline += Steady::now() - before;
         }
-        check_locked();
+        CheckLocked();
     }
 
-    void publish_control_locked()
+    void PublishControlLocked()
     {
         std::ostringstream json;
         const auto* target = acknowledged_ ? &targets_[acknowledged_ - 1] : nullptr;
-        json << "{\"state\":\"" << control_.name() << "\",\"acknowledged\":" << acknowledged_
-                << ",\"total_targets\":" << targets_.size() << ",\"frame_index\":";
+        json << "{\"state\":\"" << control_.Name() << "\",\"acknowledged\":" << acknowledged_
+            << ",\"total_targets\":" << targets_.size() << ",\"frame_index\":";
         if (target)
             json << target->id;
         else
@@ -722,8 +796,8 @@ private:
         else
             json << "null";
         json << ",\"position_sec\":"
-                << (target ? (target->stamp - frames_.front().stamp) / 1e9 : 0.0)
-                << ",\"fast_forward_sec\":" << fast_forward_sec_ << "}";
+            << (target ? (target->stamp - frames_.front().stamp) / 1e9 : 0.0)
+            << ",\"fast_forward_sec\":" << fast_forward_sec_ << "}";
         std_msgs::msg::String message;
         message.data = json.str();
         control_state_->publish(message);
@@ -731,14 +805,14 @@ private:
 
     // Only the worker announces a safe pause, with no target in flight. The
     // feeder can keep at most its existing bounded compressed prefeed credit.
-    void control_boundary()
+    void ControlBoundary()
     {
         std::unique_lock<std::mutex> lock(mutex_);
-        control_.boundary();
+        control_.Boundary();
         for (;;)
         {
-            check_locked();
-            const bool pause = control_.paused();
+            CheckLocked();
+            const bool pause = control_.Paused();
             if (!pause_published_ || pause != pause_announced_)
             {
                 std_msgs::msg::Bool message;
@@ -746,21 +820,21 @@ private:
                 paused_->publish(message);
                 pause_announced_ = pause;
                 pause_published_ = true;
-                publish_control_locked();
+                PublishControlLocked();
                 cv_.notify_all();
             }
             if (!pause)
                 return;
             cv_.wait_for(lock, std::chrono::milliseconds(100));
-            control_.boundary();
+            control_.Boundary();
         }
     }
 
-    void pace(std::int64_t stamp)
+    void Pace(std::int64_t stamp)
     {
         for (;;)
         {
-            control_boundary();
+            ControlBoundary();
             std::unique_lock<std::mutex> lock(mutex_);
             if (reanchor_)
             {
@@ -768,31 +842,38 @@ private:
                 source_anchor_ = stamp;
                 reanchor_ = false;
             }
-            if (!realtime_ || !control_.paced())
+            if (!realtime_ || !control_.Paced())
                 return;
-            const auto due = wall_anchor_ + std::chrono::nanoseconds(stamp - source_anchor_);
-            while (Steady::now() < due && control_.paced() && !reanchor_)
+            // Scale only the wall-clock delay. Image and IMU timestamps stay in source time.
+            const double scaled_ns = static_cast<double>(stamp - source_anchor_) / replay_speed_;
+            const auto remaining = Steady::time_point::max() - wall_anchor_;
+            if (scaled_ns >= std::chrono::duration<double, std::nano>(remaining).count())
+                throw std::runtime_error("replay_speed would overflow the replay clock");
+            const auto due =
+                wall_anchor_ + std::chrono::nanoseconds(static_cast<std::int64_t>(scaled_ns));
+            while (Steady::now() < due && control_.Paced() && !reanchor_)
             {
-                check_locked();
+                CheckLocked();
                 cv_.wait_until(lock, std::min(due, Steady::now() + std::chrono::milliseconds(100)));
             }
-            check_locked();
-            if (control_.mode() != replay::Control::Mode::PauseRequested && !control_.paused() &&
-                !reanchor_)
+            CheckLocked();
+            if (control_.GetMode() != replay::Control::Mode::kPauseRequested &&
+                !control_.Paused() && !reanchor_)
                 return;
         }
     }
-    void receive_ack(const std::string& message)
+
+    void ReceiveAck(const std::string& message)
     {
         std::lock_guard<std::mutex> lock(mutex_);
         try
         {
             if (message.rfind("error:", 0) == 0)
                 throw std::runtime_error(message);
-            const auto value = replay::parse_ack(message);
+            const auto value = replay::ParseAck(message);
             if (window_)
             {
-                window_->acknowledge(value, Steady::now());
+                window_->Acknowledge(value, Steady::now());
                 cv_.notify_all();
                 return;
             }
@@ -808,11 +889,12 @@ private:
         }
         cv_.notify_all();
     }
-    void discover()
+
+    void Discover()
     {
-        wait([this] { return ready_received_; }, "downstream replay ready");
+        Wait([this] { return ready_received_; }, "downstream replay ready");
         if (display_ready_)
-            wait([this] { return display_ready_received_; }, "LAS2 warmup");
+            Wait([this] { return display_ready_received_; }, "LAS2 warmup");
         const auto deadline = Steady::now() + timeout_;
         auto event = get_graph_event();
         // Frozen-pose reconstruction feeds LAS2 from the packed full image. There
@@ -832,7 +914,7 @@ private:
         {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                check_locked();
+                CheckLocked();
             }
             if (Steady::now() >= deadline)
                 throw std::runtime_error("timeout: replay subscriber discovery");
@@ -840,24 +922,26 @@ private:
             event->check_and_clear();
         }
     }
-    void imu_delivered()
+
+    void ImuDelivered()
     {
         if (!publish_imu_ || acknowledged_ == targets_.size())
             return;
         // An application watermark confirms that the ordered IMU callback actually
         // consumed the batch, without waiting for DDS heartbeat acknowledgements.
-        wait([this] { return imu_received_ >= last_imu_timestamp_ns_; },
+        Wait([this] { return imu_received_ >= last_imu_timestamp_ns_; },
             "VIO IMU receipt watermark");
     }
-    void send(const StreamBufferInfo& stream)
+
+    void Send(const StreamBufferInfo& stream)
     {
         const auto deadline = Steady::now() + timeout_;
         for (;;)
         {
-            check();
+            Check();
             const bool pool = config_.decoder_input_pool.enabled;
             const auto result = pool ? SYS_SendStream(&demux_source_, &stream)
-                                        : VDEC_SendStream(vdec_channel_id_, &stream, 100);
+                                    : VDEC_SendStream(vdec_channel_id_, &stream, 100);
             if (result == 0)
                 return;
             const bool retry = pool ? result == SYS_ERR_FULL
@@ -873,7 +957,8 @@ private:
             }
         }
     }
-    void feed()
+
+    void Feed()
     {
         try
         {
@@ -902,7 +987,7 @@ private:
             std::int64_t last_pts = -1;
             for (;;)
             {
-                wait([this, index]
+                Wait([this, index]
                     { return index < decoded_count_.load() + static_cast<std::size_t>(prefeed_); },
                     "bounded decoder prefeed credit", true);
                 io_deadline_ = (Steady::now() + timeout_).time_since_epoch().count();
@@ -939,8 +1024,8 @@ private:
                 compressed.u64PTS = row.pts;
                 compressed.u32Width = config_.width;
                 compressed.u32Height = config_.height;
-                send(compressed); // Original packet bytes; no bitstream filter or
-                                  // re-encoding.
+                Send(compressed);  // Original packet bytes; no bitstream filter or
+                                    // re-encoding.
                 ++index;
                 sent_count_ = index;
                 last_pts = expected_pts;
@@ -951,7 +1036,7 @@ private:
             StreamBufferInfo eos{};
             eos.bEndOfStream = MPP_TRUE;
             eos.eCodecType = MPP_STREAM_CODEC_MJPEG;
-            send(eos);
+            Send(eos);
             input_complete_ = true;
         }
         catch (const std::exception& error)
@@ -961,7 +1046,8 @@ private:
         }
         cv_.notify_all();
     }
-    std::unique_ptr<Decoded> decode()
+
+    std::unique_ptr<Decoded> Decode()
     {
         const auto index = decoded_count_.load();
         auto frame = std::make_unique<Decoded>(vdec_channel_id_, index);
@@ -970,7 +1056,7 @@ private:
         {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                check_locked();
+                CheckLocked();
             }
             const auto result = VDEC_GetFrame(vdec_channel_id_, &frame->frame, 100);
             if (result == ERR_VDEC_EOS)
@@ -991,55 +1077,56 @@ private:
             throw std::runtime_error(
                 "decoded PTS mismatch/drop at camera row " + std::to_string(index));
         const auto& row = frames_[index];
-        if (!process_decoded(frame->frame, row.id, row.stamp, false))
+        if (!ProcessDecoded(frame->frame, row.id, row.stamp, false))
             throw std::runtime_error(
                 "invalid embedded metadata at camera row " + std::to_string(index));
-        imu_delivered();
+        ImuDelivered();
         ++decoded_count_;
         cv_.notify_all();
         return frame;
     }
 
-    void run_window()
+    void RunWindow()
     {
         struct Retained
         {
             std::size_t target_index;
             std::unique_ptr<Decoded> decoded;
         };
+
         std::deque<Retained> retained;
         auto reap = [&]
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            check_locked();
-            while (!retained.empty() && retained.front().target_index < window_->prefix())
+            CheckLocked();
+            while (!retained.empty() && retained.front().target_index < window_->Prefix())
             {
                 const auto index = retained.front().target_index;
                 if (index != acknowledged_ || exports_.empty())
                     throw std::runtime_error("frozen replay export retirement mismatch");
                 // Revoke this target's full/stereo exports before returning its VDEC
                 // output. No later completed target can retire an earlier live token.
-                release_oldest_export();
+                ReleaseOldestExport();
                 retained.pop_front();
                 ++acknowledged_;
-                const auto previous = control_.mode();
-                control_.target_complete(targets_[index].stamp, acknowledged_ == targets_.size());
-                reanchor_ = reanchor_ || previous != control_.mode();
-                publish_control_locked();
+                const auto previous = control_.GetMode();
+                control_.TargetComplete(targets_[index].stamp, acknowledged_ == targets_.size());
+                reanchor_ = reanchor_ || previous != control_.GetMode();
+                PublishControlLocked();
             }
         };
         auto wait_progress = [&]
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            check_locked();
-            if (window_->prefix() > acknowledged_)
+            CheckLocked();
+            if (window_->Prefix() > acknowledged_)
                 return;
-            const auto deadline = window_->next_deadline();
+            const auto deadline = window_->NextDeadline();
             if (!deadline)
                 return;
             cv_.wait_until(
                 lock, std::min(*deadline, Steady::now() + std::chrono::milliseconds(100)));
-            check_locked();
+            CheckLocked();
         };
         bool eos = false;
         while (!eos)
@@ -1049,18 +1136,18 @@ private:
             // pause. Stepping/fast-forward use one target so they cannot overshoot a
             // source-time boundary. Continuous playing uses the full bounded window.
             if (retained.empty())
-                control_boundary();
+                ControlBoundary();
             bool issue = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                check_locked();
-                const auto mode = control_.mode();
-                const bool paused = mode == replay::Control::Mode::PauseRequested ||
-                    mode == replay::Control::Mode::Paused;
-                issue = !paused && window_->can_issue() &&
-                    (mode == replay::Control::Mode::Playing || retained.empty());
+                CheckLocked();
+                const auto mode = control_.GetMode();
+                const bool paused = mode == replay::Control::Mode::kPauseRequested ||
+                    mode == replay::Control::Mode::kPaused;
+                issue = !paused && window_->CanIssue() &&
+                    (mode == replay::Control::Mode::kPlaying || retained.empty());
                 // After the last target, decode/validate the complete original tail.
-                if (window_->issued() == targets_.size() && retained.empty())
+                if (window_->Issued() == targets_.size() && retained.empty())
                     issue = true;
             }
             if (!issue)
@@ -1068,7 +1155,7 @@ private:
                 wait_progress();
                 continue;
             }
-            auto decoded = decode();
+            auto decoded = Decode();
             if (!decoded)
             {
                 eos = true;
@@ -1076,34 +1163,34 @@ private:
             }
             const auto& row = frames_[decoded->index];
             if (!row.target)
-                continue; // No pose/ACK contract exists for non-target full images.
+                continue;  // No pose/ACK contract exists for non-target full images.
             std::size_t target_index;
             for (;;)
             {
                 reap();
                 if (retained.empty())
-                    control_boundary();
+                    ControlBoundary();
                 bool allowed = false;
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
-                    check_locked();
-                    const auto mode = control_.mode();
-                    allowed = mode == replay::Control::Mode::Playing ||
+                    CheckLocked();
+                    const auto mode = control_.GetMode();
+                    allowed = mode == replay::Control::Mode::kPlaying ||
                         (retained.empty() &&
-                            (mode == replay::Control::Mode::Stepping ||
-                                mode == replay::Control::Mode::FastForward));
+                            (mode == replay::Control::Mode::kStepping ||
+                                mode == replay::Control::Mode::kFastForward));
                     if (allowed)
                     {
-                        target_index = window_->issue({row.id, row.stamp}, Steady::now());
+                        target_index = window_->Issue({row.id, row.stamp}, Steady::now());
                         break;
                     }
                 }
                 wait_progress();
             }
-            publish_pose(target_index);
-            if (!process_decoded(decoded->frame, row.id, row.stamp, true, false))
+            PublishPose(target_index);
+            if (!ProcessDecoded(decoded->frame, row.id, row.stamp, true, false))
                 throw std::runtime_error("frozen target image publication failed");
-            capture_pair(row);
+            CapturePair(row);
             retained.push_back({target_index, std::move(decoded)});
         }
         while (!retained.empty())
@@ -1113,27 +1200,27 @@ private:
                 wait_progress();
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        check_locked();
-        if (window_->issued() != targets_.size() || window_->completed() != targets_.size() ||
-            window_->prefix() != targets_.size() || !exports_.empty())
+        CheckLocked();
+        if (window_->Issued() != targets_.size() || window_->Completed() != targets_.size() ||
+            window_->Prefix() != targets_.size() || !exports_.empty())
             throw std::runtime_error("incomplete frozen replay window retirement");
     }
 
-    void run() noexcept
+    void Run() noexcept
     {
         std::string error;
         try
         {
-            discover();
+            Discover();
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                control_.start();
-                publish_control_locked();
+                control_.Start();
+                PublishControlLocked();
             }
-            feeder_ = std::thread([this] { feed(); });
+            feeder_ = std::thread([this] { Feed(); });
             if (window_)
             {
-                run_window();
+                RunWindow();
             }
             else
             {
@@ -1141,10 +1228,10 @@ private:
                 bool eos = false;
                 while (!eos || !pending.empty())
                 {
-                    control_boundary();
+                    ControlBoundary();
                     if (pending.empty())
                     {
-                        auto next = decode();
+                        auto next = Decode();
                         if (!next)
                         {
                             eos = true;
@@ -1153,11 +1240,11 @@ private:
                         pending.push_back(std::move(next));
                     }
                     const auto& row = frames_[pending.front()->index];
-                    pace(row.stamp);
+                    Pace(row.stamp);
                     if (row.target)
                     {
                         int forward = 0;
-                        const auto required_imu = time_alignment_.camera_to_imu(row.stamp);
+                        const auto required_imu = time_alignment_.CameraToImu(row.stamp);
                         while (publish_imu_ &&
                             last_imu_timestamp_ns_ < static_cast<std::uint64_t>(required_imu))
                         {
@@ -1165,50 +1252,49 @@ private:
                                 pending.size() >= static_cast<std::size_t>(lookahead_ + 1))
                                 throw std::runtime_error(
                                     "IMU does not cover target within lookahead bound");
-                            auto next = eos ? nullptr : decode();
+                            auto next = eos ? nullptr : Decode();
                             if (!next)
                             {
                                 eos = true;
-                                restore_imu_tail(static_cast<std::uint64_t>(required_imu));
+                                RestoreImuTail(static_cast<std::uint64_t>(required_imu));
                                 break;
                             }
                             pending.push_back(std::move(next));
                         }
                         // Commands arriving during metadata lookahead take effect before
                         // starting this target. Publication and ACK remain indivisible.
-                        pace(row.stamp);
+                        Pace(row.stamp);
                         {
                             std::lock_guard<std::mutex> lock(mutex_);
-                            check_locked();
+                            CheckLocked();
                             awaiting_ = replay::Target{row.id, row.stamp};
                             ack_received_ = false;
                         }
                         // Metadata was already committed in capture order, including
                         // lookahead. Reuse only the common V2D/publication stage here.
-                        publish_pose(acknowledged_);
-                        if (!process_decoded(
-                                pending.front()->frame, row.id, row.stamp, true, false))
+                        PublishPose(acknowledged_);
+                        if (!ProcessDecoded(pending.front()->frame, row.id, row.stamp, true, false))
                             throw std::runtime_error("target image publication failed");
-                        capture_pair(row);
-                        wait([this] { return ack_received_; }, "downstream target acknowledgement");
+                        CapturePair(row);
+                        Wait([this] { return ack_received_; }, "downstream target acknowledgement");
                         {
                             std::lock_guard<std::mutex> lock(mutex_);
                             awaiting_.reset();
                             ++acknowledged_;
-                            const auto previous = control_.mode();
-                            control_.target_complete(row.stamp, acknowledged_ == targets_.size());
-                            reanchor_ = reanchor_ || previous != control_.mode();
-                            publish_control_locked();
+                            const auto previous = control_.GetMode();
+                            control_.TargetComplete(row.stamp, acknowledged_ == targets_.size());
+                            reanchor_ = reanchor_ || previous != control_.GetMode();
+                            PublishControlLocked();
                         }
                     }
                     if (!row.target && config_.full_enabled && (poses_.empty() || publish_imu_) &&
-                        !process_decoded(
+                        !ProcessDecoded(
                             pending.front()->frame, row.id, row.stamp, true, false, false))
                         throw std::runtime_error("full image publication failed");
                     pending.pop_front();
                 }
             }
-            wait([this] { return input_complete_.load(); }, "input EOS");
+            Wait([this] { return input_complete_.load(); }, "input EOS");
             if (acknowledged_ != targets_.size() || decoded_count_ != frames_.size() ||
                 sent_count_ != frames_.size())
                 throw std::runtime_error("incomplete replay counts");
@@ -1216,10 +1302,10 @@ private:
             {
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
-                    check_locked();
-                    completion_gate_->start(Steady::now());
+                    CheckLocked();
+                    completion_gate_->Start(Steady::now());
                 }
-                wait([this] { return completion_gate_->ready(Steady::now()); },
+                Wait([this] { return completion_gate_->IsReady(Steady::now()); },
                     "downstream output lease release completion");
             }
         }
@@ -1231,9 +1317,10 @@ private:
         cv_.notify_all();
         if (feeder_.joinable())
             feeder_.join();
-        finish(error);
+        Finish(error);
     }
-    void stop() noexcept
+
+    void Stop() noexcept
     {
         stopping_ = true;
         cv_.notify_all();
@@ -1242,13 +1329,14 @@ private:
         if (feeder_.joinable())
             feeder_.join();
     }
-    void restore_imu_tail(std::uint64_t required)
+
+    void RestoreImuTail(std::uint64_t required)
     {
-        if (!imu_sidecar_ || imu_sidecar_->verified() == 0)
+        if (!imu_sidecar_ || imu_sidecar_->Verified() == 0)
             throw std::runtime_error("EOS before target IMU coverage; no verified raw IMU tail");
-        while (last_imu_timestamp_ns_ < required && imu_sidecar_->available())
+        while (last_imu_timestamp_ns_ < required && imu_sidecar_->Available())
         {
-            const auto& row = imu_sidecar_->row();
+            const auto& row = imu_sidecar_->Row();
             if (row.stamp <= last_imu_timestamp_ns_)
                 throw std::runtime_error("IMU tail overlaps published metadata");
             sensor_msgs::msg::Imu message;
@@ -1265,13 +1353,14 @@ private:
             raw_->publish(message);
             last_imu_timestamp_ns_ = row.stamp;
             ++imu_tail_samples_;
-            imu_sidecar_->advance();
+            imu_sidecar_->Advance();
         }
         if (last_imu_timestamp_ns_ < required)
             throw std::runtime_error("recorded IMU tail does not cover final target");
-        imu_delivered();
+        ImuDelivered();
     }
-    void finish(std::string error) noexcept
+
+    void Finish(std::string error) noexcept
     {
         if (finished_.exchange(true))
             return;
@@ -1321,22 +1410,22 @@ private:
             }
             std::ofstream file(output_ / "replay_summary.json", std::ios::out | std::ios::trunc);
             file << "{\"complete\":" << (error.empty() ? "true" : "false")
-                    << ",\"camera_frames\":" << decoded_count_.load() << ",\"source_kind\":\""
-                    << (original_mp4_ ? "original_mp4" : "recorded_session") << '"'
-                    << ",\"publish_imu\":" << (publish_imu_ ? "true" : "false")
-                    << ",\"frozen_pose_rows\":" << poses_.size()
-                    << ",\"max_inflight\":" << max_inflight_
-                    << ",\"submitted_targets\":" << (window_ ? window_->issued() : acknowledged_)
-                    << ",\"completed_targets\":" << (window_ ? window_->completed() : acknowledged_)
-                    << ",\"max_inflight_observed\":"
-                    << (window_ ? window_->high_water() : (acknowledged_ ? 1 : 0))
-                    << ",\"completion_required\":" << (completion_gate_ ? "true" : "false")
-                    << ",\"completion_received\":"
-                    << (completion_gate_ && completion_gate_->completed() ? "true" : "false")
-                    << ",\"targets\":" << targets_.size()
-                    << ",\"imu_sidecar_verified\":" << (imu_sidecar_ ? imu_sidecar_->verified() : 0)
-                    << ",\"imu_tail_samples\":" << imu_tail_samples_
-                    << ",\"acknowledged\":" << acknowledged_ << ",\"error\":" << value;
+                << ",\"camera_frames\":" << decoded_count_.load() << ",\"source_kind\":\""
+                << (original_mp4_ ? "original_mp4" : "recorded_session") << '"'
+                << ",\"publish_imu\":" << (publish_imu_ ? "true" : "false")
+                << ",\"frozen_pose_rows\":" << poses_.size()
+                << ",\"max_inflight\":" << max_inflight_
+                << ",\"submitted_targets\":" << (window_ ? window_->Issued() : acknowledged_)
+                << ",\"completed_targets\":" << (window_ ? window_->Completed() : acknowledged_)
+                << ",\"max_inflight_observed\":"
+                << (window_ ? window_->HighWater() : (acknowledged_ ? 1 : 0))
+                << ",\"completion_required\":" << (completion_gate_ ? "true" : "false")
+                << ",\"completion_received\":"
+                << (completion_gate_ && completion_gate_->Completed() ? "true" : "false")
+                << ",\"targets\":" << targets_.size()
+                << ",\"imu_sidecar_verified\":" << (imu_sidecar_ ? imu_sidecar_->Verified() : 0)
+                << ",\"imu_tail_samples\":" << imu_tail_samples_
+                << ",\"acknowledged\":" << acknowledged_ << ",\"error\":" << value;
             file.close();
             if (!file)
                 throw std::runtime_error("cannot write replay_summary.json");
@@ -1348,8 +1437,8 @@ private:
         try
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            control_.finish(!error.empty());
-            publish_control_locked();
+            control_.Finish(!error.empty());
+            PublishControlLocked();
         }
         catch (...)
         {
@@ -1404,6 +1493,7 @@ private:
     std::uint64_t imu_received_{0};
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr display_ready_;
     bool display_ready_received_{false}, realtime_{false};
+    double replay_speed_{1.0};
     bool original_mp4_{false}, publish_imu_{true}, capture_valid_{false};
     bool require_pose_subscriber_{true};
     bool ready_received_{false}, ack_received_{false}, output_valid_{false};
@@ -1421,7 +1511,7 @@ private:
     camera_sdk::KalibrTimeAlignment time_alignment_;
     Steady::duration timeout_{std::chrono::seconds(30)};
 };
-} // namespace camera_io
+}  // namespace camera_io
 
 int main(int argc, char** argv)
 {
@@ -1432,8 +1522,8 @@ int main(int argc, char** argv)
     executor.spin();
     executor.remove_node(node->get_node_base_interface());
     // Join before reading the exit code, including an external signal shutdown.
-    node->stop_and_join();
-    const int result = node->exit_code();
+    node->StopAndJoin();
+    const int result = node->ExitCode();
     node.reset();
     if (rclcpp::ok())
         rclcpp::shutdown();

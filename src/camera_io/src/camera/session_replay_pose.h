@@ -1,5 +1,10 @@
+/**
+ * @file session_replay_pose.h
+ * @brief Read saved poses indexed by the replay frame sequence.
+ */
 #ifndef SESSION_REPLAY_POSE_H
 #define SESSION_REPLAY_POSE_H
+
 #include "session_replay_index.h"
 
 #include <array>
@@ -15,7 +20,7 @@ struct Pose
 
 // A frozen native-map snapshot is joined by integer exposure time. Neither
 // interpolation nor quaternion normalization is appropriate at this boundary.
-inline std::vector<Pose> read_poses(const std::string& path, const std::vector<Target>& targets)
+inline std::vector<Pose> ReadPoses(const std::string& path, const std::vector<Target>& targets)
 {
     std::ifstream input(path);
     if (!input)
@@ -42,7 +47,7 @@ inline std::vector<Pose> read_poses(const std::string& path, const std::vector<T
         std::string field;
         if (!std::getline(row, field, ','))
             throw std::runtime_error("missing frozen pose timestamp");
-        const auto stamp = number(field);
+        const auto stamp = Number(field);
         if (stamp != static_cast<std::uint64_t>(targets[result.size()].stamp))
             throw std::runtime_error("frozen pose timestamp does not match exact target");
         Pose pose{static_cast<std::int64_t>(stamp), {}};
@@ -68,6 +73,6 @@ inline std::vector<Pose> read_poses(const std::string& path, const std::vector<T
         throw std::runtime_error("incomplete or unreadable frozen pose CSV");
     return result;
 }
-} // namespace camera_io::replay
+}  // namespace camera_io::replay
 
-#endif // SESSION_REPLAY_POSE_H
+#endif  // SESSION_REPLAY_POSE_H

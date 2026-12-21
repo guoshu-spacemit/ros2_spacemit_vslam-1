@@ -1,9 +1,12 @@
+/** @file camera_mpp_config.cpp
+    *  @brief Load and validate camera streams, calibration and transport settings.
+    */
 #include "camera_mpp_publisher.h"
 
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
-#include <filesystem> // NOLINT(build/c++17): This target requires C++17.
+#include <filesystem>  // NOLINT(build/c++17): This target requires C++17.
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -22,7 +25,7 @@ namespace camera_io::detail
 namespace
 {
 
-std::optional<int> ros_domain_id_from_environment()
+std::optional<int> RosDomainIdFromEnvironment()
 {
     const char* value = std::getenv("ROS_DOMAIN_ID");
     if (value == nullptr || value[0] == '\0')
@@ -40,7 +43,7 @@ std::optional<int> ros_domain_id_from_environment()
     return static_cast<int>(parsed);
 }
 
-CropConfig load_crop(const boost::property_tree::ptree& root, const std::string& path)
+CropConfig LoadCrop(const boost::property_tree::ptree& root, const std::string& path)
 {
     CropConfig crop;
     crop.x = root.get<int>(path + ".x");
@@ -50,21 +53,21 @@ CropConfig load_crop(const boost::property_tree::ptree& root, const std::string&
     return crop;
 }
 
-StreamConfig load_stream(const boost::property_tree::ptree& root, const std::string& path)
+StreamConfig LoadStream(const boost::property_tree::ptree& root, const std::string& path)
 {
     StreamConfig stream;
     stream.topic = root.get<std::string>(path + ".topic");
     stream.camera_info_topic = root.get<std::string>(path + ".camera_info_topic", "");
     stream.frame_id = root.get<std::string>(path + ".frame_id");
-    stream.crop = load_crop(root, path + ".crop");
+    stream.crop = LoadCrop(root, path + ".crop");
     stream.output_width = root.get<int>(path + ".output.width", stream.crop.width);
     stream.output_height = root.get<int>(path + ".output.height", stream.crop.height);
     return stream;
 }
 
-} // namespace
+}  // namespace
 
-BridgeConfig load_config(const std::string& path, int fps_override)
+BridgeConfig LoadConfig(const std::string& path, int fps_override)
 {
     if (fps_override < 0)
     {
@@ -112,7 +115,7 @@ BridgeConfig load_config(const std::string& path, int fps_override)
             for (const auto& entry : *sequence)
                 config.startup_alignment.exposure_us.push_back(entry.second.get_value<int>());
         }
-        camera_sdk::StartupAlignment::validate(config.startup_alignment);
+        camera_sdk::StartupAlignment::Validate(config.startup_alignment);
     }
     if (config.gpio_sync_enabled)
     {
@@ -156,21 +159,22 @@ BridgeConfig load_config(const std::string& path, int fps_override)
     if (config.metadata_enabled)
     {
         config.metadata_parser = root.get<std::string>("metadata.parser");
-        config.metadata_region = load_crop(root, "metadata.region");
+        config.metadata_region = LoadCrop(root, "metadata.region");
     }
     config.full_only = root.get<bool>("streams.full_only", false);
     if (root.get_child_optional("streams.left"))
     {
-        config.left = load_stream(root, "streams.left");
+        config.left = LoadStream(root, "streams.left");
     }
     if (root.get_child_optional("streams.right"))
     {
-        config.right = load_stream(root, "streams.right");
+        config.right = LoadStream(root, "streams.right");
     }
     if (root.get_child_optional("streams.full"))
     {
-        config.full = load_stream(root, "streams.full");
-        config.full_enabled = true;
+        config.full = LoadStream(root, "streams.full");
+        // Replay may explicitly request full frames from a disabled live stream.
+        config.full_enabled = root.get<bool>("streams.full.enabled", true);
     }
     if (root.get_child_optional("streams.compressed"))
     {
@@ -186,7 +190,7 @@ BridgeConfig load_config(const std::string& path, int fps_override)
         config.imu_raw_ros_topic = root.get<std::string>("imu.raw.ros_topic");
         config.imu_frame_id = root.get<std::string>("imu.frame_id");
         config.domain_id = root.get<int>("imu.domain_id", 0);
-        if (const auto environment_domain = ros_domain_id_from_environment())
+        if (const auto environment_domain = RosDomainIdFromEnvironment())
         {
             config.domain_id = *environment_domain;
             config.domain_id_from_environment = true;
@@ -218,11 +222,11 @@ BridgeConfig load_config(const std::string& path, int fps_override)
     }
     config.max_exported_pairs = root.get<int>("buffers.max_exported_pairs", 6);
     config.decoder_buffer_count = root.get<int>("buffers.decoder_buffer_count", 0);
-    config.decoder_input_pool = load_decoder_input_pool(root);
+    config.decoder_input_pool = LoadDecoderInputPool(root);
     return config;
 }
 
-} // namespace camera_io::detail
+}  // namespace camera_io::detail
 
 namespace camera_io
 {
@@ -231,13 +235,13 @@ namespace
 
 using detail::CropConfig;
 
-bool region_is_valid(const CropConfig& region, int image_width, int image_height)
+bool IsValidRegion(const CropConfig& region, int image_width, int image_height)
 {
     return region.x >= 0 && region.y >= 0 && region.width > 0 && region.height > 0 &&
-        region.x + region.width <= image_width && region.y + region.height <= image_height;
+        region.x <= image_width - region.width && region.y <= image_height - region.height;
 }
 
-camera_sdk::Transform4d inverse_rigid_transform(const camera_sdk::Transform4d& transform)
+camera_sdk::Transform4d InverseRigidTransform(const camera_sdk::Transform4d& transform)
 {
     camera_sdk::Transform4d inverse{transform[0], transform[4], transform[8], 0.0, transform[1],
         transform[5], transform[9], 0.0, transform[2], transform[6], transform[10], 0.0, 0.0, 0.0,
@@ -250,7 +254,7 @@ camera_sdk::Transform4d inverse_rigid_transform(const camera_sdk::Transform4d& t
     return inverse;
 }
 
-geometry_msgs::msg::Transform transform_message(const camera_sdk::Transform4d& matrix)
+geometry_msgs::msg::Transform TransformMessage(const camera_sdk::Transform4d& matrix)
 {
     geometry_msgs::msg::Transform message;
     message.translation.x = matrix[3];
@@ -301,11 +305,11 @@ geometry_msgs::msg::Transform transform_message(const camera_sdk::Transform4d& m
     return message;
 }
 
-} // namespace
+}  // namespace
 
 using detail::StreamConfig;
 
-sensor_msgs::msg::CameraInfo CameraMppPublisher::make_camera_info(
+sensor_msgs::msg::CameraInfo CameraMppPublisher::MakeCameraInfo(
     const camera_sdk::KalibrCamera& calibration, const StreamConfig& stream) const
 {
     if (calibration.camera_model != "pinhole")
@@ -345,7 +349,7 @@ sensor_msgs::msg::CameraInfo CameraMppPublisher::make_camera_info(
     return message;
 }
 
-void CameraMppPublisher::publish_calibration_transforms()
+void CameraMppPublisher::PublishCalibrationTransforms()
 {
     std::vector<geometry_msgs::msg::TransformStamped> transforms;
     const auto& left = calibration_->cameras[0];
@@ -356,7 +360,7 @@ void CameraMppPublisher::publish_calibration_transforms()
         imu_to_left.header.stamp = now();
         imu_to_left.header.frame_id = config_.imu_frame_id;
         imu_to_left.child_frame_id = config_.left.frame_id;
-        imu_to_left.transform = transform_message(inverse_rigid_transform(*left.t_cam_imu));
+        imu_to_left.transform = TransformMessage(InverseRigidTransform(*left.t_cam_imu));
         transforms.push_back(std::move(imu_to_left));
     }
     if (right.t_cn_cnm1)
@@ -365,7 +369,7 @@ void CameraMppPublisher::publish_calibration_transforms()
         left_to_right.header.stamp = now();
         left_to_right.header.frame_id = config_.left.frame_id;
         left_to_right.child_frame_id = config_.right.frame_id;
-        left_to_right.transform = transform_message(inverse_rigid_transform(*right.t_cn_cnm1));
+        left_to_right.transform = TransformMessage(InverseRigidTransform(*right.t_cn_cnm1));
         transforms.push_back(std::move(left_to_right));
     }
     if (!transforms.empty())
@@ -375,9 +379,9 @@ void CameraMppPublisher::publish_calibration_transforms()
     }
 }
 
-void CameraMppPublisher::validate_config()
+void CameraMppPublisher::ValidateConfig()
 {
-    detail::validate_decoder_input_pool(config_.decoder_input_pool, config_.decode_enabled);
+    detail::ValidateDecoderInputPool(config_.decoder_input_pool, config_.decode_enabled);
     if (config_.input_type != "uvc" && config_.input_type != "file")
     {
         throw std::runtime_error("input.type must be uvc or file");
@@ -395,7 +399,7 @@ void CameraMppPublisher::validate_config()
     {
         throw std::runtime_error("this MPP pipeline currently supports NV12 decoder output");
     }
-    if (is_file_input())
+    if (IsFileInput())
     {
         if (config_.input_format != "h264" && config_.input_format != "h265" &&
             config_.input_format != "mjpeg")
@@ -440,8 +444,8 @@ void CameraMppPublisher::validate_config()
     }
     if (config_.decode_enabled && !config_.full_only)
     {
-        if (!region_is_valid(config_.left.crop, config_.width, config_.height) ||
-            !region_is_valid(config_.right.crop, config_.width, config_.height))
+        if (!IsValidRegion(config_.left.crop, config_.width, config_.height) ||
+            !IsValidRegion(config_.right.crop, config_.width, config_.height))
         {
             throw std::runtime_error("stream crop is outside the input frame");
         }
@@ -461,7 +465,7 @@ void CameraMppPublisher::validate_config()
         }
     }
     if (config_.full_enabled &&
-        (!region_is_valid(config_.full.crop, config_.width, config_.height) ||
+        (!IsValidRegion(config_.full.crop, config_.width, config_.height) ||
             config_.full.crop.x != 0 || config_.full.crop.y != 0 ||
             config_.full.crop.width != config_.width || config_.full.crop.height != config_.height))
     {
@@ -500,7 +504,7 @@ void CameraMppPublisher::validate_config()
         {
             throw std::runtime_error("unsupported metadata parser");
         }
-        if (!region_is_valid(config_.metadata_region, config_.width, config_.height) ||
+        if (!IsValidRegion(config_.metadata_region, config_.width, config_.height) ||
             config_.metadata_region.width < 160 || config_.metadata_region.height < 768)
         {
             throw std::runtime_error("invalid embedded metadata region");
@@ -519,7 +523,7 @@ void CameraMppPublisher::validate_config()
         throw std::runtime_error("embedded exposure timestamp requires metadata.enabled=true");
     }
     if (config_.gpio_sync_enabled &&
-        (is_file_input() || !config_.decode_enabled || !config_.metadata_enabled ||
+        (IsFileInput() || !config_.decode_enabled || !config_.metadata_enabled ||
             config_.timestamp_source == "ros_clock"))
     {
         throw std::runtime_error(
@@ -527,7 +531,7 @@ void CameraMppPublisher::validate_config()
     }
     if (config_.compressed_enabled)
     {
-        if (is_file_input())
+        if (IsFileInput())
         {
             throw std::runtime_error("compressed stream publication currently requires UVC input");
         }
@@ -559,4 +563,4 @@ void CameraMppPublisher::validate_config()
     }
 }
 
-} // namespace camera_io
+}  // namespace camera_io

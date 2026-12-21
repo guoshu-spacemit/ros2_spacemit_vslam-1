@@ -1,3 +1,7 @@
+/**
+ * @file camera_mpp_publisher.h
+ * @brief Publish synchronized stereo descriptors and inertial measurements through ROS.
+ */
 #ifndef CAMERA_MPP_PUBLISHER_H
 #define CAMERA_MPP_PUBLISHER_H
 
@@ -24,21 +28,22 @@
 #include "sys/vb_type.h"
 
 class ImuPublisher;
+
 namespace my_sensor_msgs::msg
 {
 class Imu;
-} // namespace my_sensor_msgs::msg
+}  // namespace my_sensor_msgs::msg
 
 namespace tf2_ros
 {
 class StaticTransformBroadcaster;
-} // namespace tf2_ros
+}  // namespace tf2_ros
 
 namespace camera_sdk
 {
 struct EmbeddedMetadata;
 class GpioExposure;
-} // namespace camera_sdk
+}  // namespace camera_sdk
 
 namespace camera_io
 {
@@ -75,54 +80,55 @@ protected:
     CallbackReturn on_cleanup(const rclcpp_lifecycle::State&) override;
     CallbackReturn on_shutdown(const rclcpp_lifecycle::State&) override;
     CallbackReturn on_error(const rclcpp_lifecycle::State&) override;
-    void release_resources() noexcept;
-    void require_ok(S32 result, const char* operation);
+    void ReleaseResources() noexcept;
+    void RequireOk(S32 result, const char* operation);
 
-    virtual void prepare_configuration() {}
-    virtual rclcpp::QoS publication_qos() const { return rclcpp::SensorDataQoS(); }
+    virtual void PrepareConfiguration() {}
 
-    sensor_msgs::msg::CameraInfo make_camera_info(
+    virtual rclcpp::QoS PublicationQos() const { return rclcpp::SensorDataQoS(); }
+
+    sensor_msgs::msg::CameraInfo MakeCameraInfo(
         const camera_sdk::KalibrCamera& calibration, const detail::StreamConfig& stream) const;
-    void publish_calibration_transforms();
-    void validate_config();
+    void PublishCalibrationTransforms();
+    void ValidateConfig();
 
-    bool is_file_input() const;
-    bool direct_file_packets() const;
-    const std::string& input_description() const;
-    MppStreamCodecType decoder_codec() const;
-    void open_decoder();
-    void configure_input_pool(const MppNode& source, const MppNode& sink);
-    virtual void open_pipeline();
-    void open_eye_pool();
-    void close_pipeline() noexcept;
-    void stop_file_input() noexcept;
-    void start_file_input_if_ready();
-    bool send_file_packet(const StreamBufferInfo& stream);
-    void file_packet_loop() noexcept;
-    void compressed_capture_loop();
-    std::size_t max_pending_compressed() const;
-    std::optional<PendingCompressed> take_pending_compressed(U64 pts);
-    void decode_once();
-    void decode_loop();
-    void stop_capture() noexcept;
-    void reset_capture_stats();
-    void report_capture_stats(const std::chrono::steady_clock::time_point now);
-    bool crop_eyes(const VideoFrameInfo& source, VideoFrameInfo& first, VideoFrameInfo& second);
-    void release_oldest_export();
+    bool IsFileInput() const;
+    bool DirectFilePackets() const;
+    const std::string& InputDescription() const;
+    MppStreamCodecType DecoderCodec() const;
+    void OpenDecoder();
+    void ConfigureInputPool(const MppNode& source, const MppNode& sink);
+    virtual void OpenPipeline();
+    void OpenEyePool();
+    void ClosePipeline() noexcept;
+    void StopFileInput() noexcept;
+    void StartFileInputIfReady();
+    bool SendFilePacket(const StreamBufferInfo& stream);
+    void FilePacketLoop() noexcept;
+    void CompressedCaptureLoop();
+    std::size_t MaxPendingCompressed() const;
+    std::optional<PendingCompressed> TakePendingCompressed(U64 pts);
+    void DecodeOnce();
+    void DecodeLoop();
+    void StopCapture() noexcept;
+    void ResetCaptureStats();
+    void ReportCaptureStats(const std::chrono::steady_clock::time_point now);
+    bool CropEyes(const VideoFrameInfo& source, VideoFrameInfo& first, VideoFrameInfo& second);
+    void ReleaseOldestExport();
 
-    virtual void initialize_imu();
-    virtual bool write_imu(my_sensor_msgs::msg::Imu& message, bool fused);
-    virtual bool raw_imu_enabled() const;
-    virtual bool fused_imu_enabled() const;
-    std::optional<std::int64_t> gpio_clock_offset();
-    std::optional<rclcpp::Time> process_decoded(const VideoFrameInfo& decoded,
+    virtual void InitializeImu();
+    virtual bool WriteImu(my_sensor_msgs::msg::Imu& message, bool fused);
+    virtual bool IsRawImuEnabled() const;
+    virtual bool IsFusedImuEnabled() const;
+    std::optional<std::int64_t> GpioClockOffset();
+    std::optional<rclcpp::Time> ProcessDecoded(const VideoFrameInfo& decoded,
         std::uint32_t descriptor_index,
         std::optional<std::int64_t> recorded_image_stamp = std::nullopt, bool publish_images = true,
         bool parse_metadata = true, bool publish_stereo = true);
-    void publish_descriptor(rclcpp::Publisher<mpp_msgs::msg::MppVideoFrameDesc>& publisher,
+    void PublishDescriptor(rclcpp::Publisher<mpp_msgs::msg::MppVideoFrameDesc>& publisher,
         const VideoFrameInfo& frame, U64 token, const rclcpp::Time& stamp,
         const std::string& frame_id, std::uint32_t descriptor_index);
-    void publish_imu(const camera_sdk::EmbeddedMetadata& metadata);
+    void PublishImu(const camera_sdk::EmbeddedMetadata& metadata);
 
     std::string config_file_;
     std::string input_file_override_;
@@ -218,8 +224,11 @@ protected:
     std::uint64_t vdec_wait_ns_{0};
     std::uint64_t process_ns_{0};
     std::uint64_t release_ns_{0};
+    std::uint64_t stereo_published_{0};
+    std::uint64_t full_published_{0};
+    std::uint64_t full_no_subscriber_{0};
 };
 
-} // namespace camera_io
+}  // namespace camera_io
 
-#endif // CAMERA_MPP_PUBLISHER_H
+#endif  // CAMERA_MPP_PUBLISHER_H

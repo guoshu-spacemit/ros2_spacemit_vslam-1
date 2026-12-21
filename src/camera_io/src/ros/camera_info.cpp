@@ -10,7 +10,7 @@
 
 namespace camera_io
 {
-sensor_msgs::msg::CameraInfo make_camera_info(const camera_sdk::KalibrCamera& camera,
+sensor_msgs::msg::CameraInfo MakeCameraInfo(const camera_sdk::KalibrCamera& camera,
     const std_msgs::msg::Header& header, std::uint32_t width, std::uint32_t height)
 {
     if (camera.camera_model != "pinhole" || camera.resolution[0] <= 0 ||
@@ -42,4 +42,4 @@ sensor_msgs::msg::CameraInfo make_camera_info(const camera_sdk::KalibrCamera& ca
     result.p = {fx, 0, cx, 0, 0, fy, cy, 0, 0, 0, 1, 0};
     return result;
 }
-} // namespace camera_io
+}  // namespace camera_io

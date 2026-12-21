@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>navigation_bridge</name>
+  <version>0.1.0</version>
+  <description>Connects stereo VIO and LAS2 depth to SCAN-Planner shared memory.</description>
+  <maintainer email="robot_team@spacemit.com">robot_team</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>common</depend>
+  <depend>geometry_msgs</depend>
+  <depend>mpp</depend>
+  <depend>nav_msgs</depend>
+  <depend>rclcpp</depend>
+  <depend>std_msgs</depend>
+  <depend>tf2_ros</depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

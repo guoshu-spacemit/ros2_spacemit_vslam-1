@@ -1,5 +1,10 @@
+/**
+ * @file replay_manifest.h
+ * @brief Read the saved frame sequence and timestamps for a recording.
+ */
 #ifndef REPLAY_MANIFEST_H
 #define REPLAY_MANIFEST_H
+
 #include <charconv>
 #include <cstdint>
 #include <istream>
@@ -14,18 +19,20 @@ struct ReplayKey
 {
     std::uint32_t frame_index;
     std::int64_t timestamp_ns;
+
     bool operator==(const ReplayKey& other) const
     {
         return frame_index == other.frame_index && timestamp_ns == other.timestamp_ns;
     }
-    std::string text() const
+
+    std::string Text() const
     {
         return std::to_string(frame_index) + "," + std::to_string(timestamp_ns);
     }
 };
 
 // Parse the original FrameRecorder CSV; pose/status columns do not select input.
-inline std::vector<ReplayKey> read_replay_manifest(std::istream& input)
+inline std::vector<ReplayKey> ReadReplayManifest(std::istream& input)
 {
     std::vector<ReplayKey> keys;
     std::vector<std::string> header;
@@ -100,6 +107,6 @@ inline std::vector<ReplayKey> read_replay_manifest(std::istream& input)
         throw std::runtime_error("empty or unreadable replay manifest");
     return keys;
 }
-} // namespace vio
+}  // namespace vio
 
-#endif // REPLAY_MANIFEST_H
+#endif  // REPLAY_MANIFEST_H

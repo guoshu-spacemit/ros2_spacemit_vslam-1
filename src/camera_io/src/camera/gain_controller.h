@@ -1,5 +1,10 @@
+/**
+ * @file gain_controller.h
+ * @brief Adjust sensor gain using measured image brightness.
+ */
 #ifndef GAIN_CONTROLLER_H
 #define GAIN_CONTROLLER_H
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -19,7 +24,7 @@ public:
             throw std::invalid_argument("invalid gain limits");
     }
 
-    int update(double mean, double clipped, double target, double time, std::uint64_t frame)
+    int Update(double mean, double clipped, double target, double time, std::uint64_t frame)
     {
         if (!std::isfinite(mean) || !std::isfinite(clipped) || mean < 0 || mean > 255 ||
             clipped < 0 || clipped > 1 || !std::isfinite(target) || target < 1 || target > 254 ||
@@ -65,4 +70,4 @@ private:
     bool have_filtered_ = false;
 };
 
-#endif // GAIN_CONTROLLER_H
+#endif  // GAIN_CONTROLLER_H

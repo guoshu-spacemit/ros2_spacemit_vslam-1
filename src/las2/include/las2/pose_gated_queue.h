@@ -1,5 +1,10 @@
+/**
+ * @file pose_gated_queue.h
+ * @brief Hold stereo images until the corresponding tracking pose arrives.
+ */
 #ifndef POSE_GATED_QUEUE_H
 #define POSE_GATED_QUEUE_H
+
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -27,7 +32,7 @@ public:
         }
     }
 
-    void push_image(std::int64_t stamp, Item item)
+    void PushImage(std::int64_t stamp, Item item)
     {
         if (stamp <= dispatched_)
         {
@@ -40,10 +45,10 @@ public:
         {
             ++dropped_images_;
         }
-        trim_images();
+        TrimImages();
     }
 
-    void push_pose(std::int64_t stamp)
+    void PushPose(std::int64_t stamp)
     {
         if (stamp <= dispatched_)
         {
@@ -56,7 +61,7 @@ public:
         }
     }
 
-    bool ready() const
+    bool IsReady() const
     {
         for (auto it = images_.rbegin(); it != images_.rend(); ++it)
         {
@@ -68,7 +73,7 @@ public:
         return false;
     }
 
-    std::optional<Item> take_latest()
+    std::optional<Item> TakeLatest()
     {
         auto selected = images_.end();
         for (auto it = images_.rbegin(); it != images_.rend(); ++it)
@@ -94,17 +99,18 @@ public:
         return result;
     }
 
-    void clear()
+    void Clear()
     {
         images_.clear();
         poses_.clear();
     }
 
-    std::size_t size() const { return images_.size(); }
-    std::uint64_t dropped_images() const { return dropped_images_; }
+    std::size_t Size() const { return images_.size(); }
+
+    std::uint64_t DroppedImages() const { return dropped_images_; }
 
 private:
-    void trim_images()
+    void TrimImages()
     {
         while (images_.size() > image_capacity_)
         {
@@ -121,6 +127,6 @@ private:
     std::uint64_t dropped_images_{0};
 };
 
-} // namespace las2
+}  // namespace las2
 
-#endif // POSE_GATED_QUEUE_H
+#endif  // POSE_GATED_QUEUE_H

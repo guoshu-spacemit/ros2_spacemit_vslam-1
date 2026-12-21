@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import sys
 
+from stereo_layout import apply_left_eye_side
 from calibration_bundle import (MANIFEST, load_json, mapping as require_mapping,
                                 validate, write_manifest)
 
@@ -31,8 +32,8 @@ OWNED_ARGUMENTS = {
 def validate_launch_arguments(options, *, extra_launch_files=()):
     """Reject unsupported profile settings before creating a session."""
     script = Path(__file__).resolve()
-    candidates = (script.parent.parent / "launch/vio_las2_esdf_launch.py",
-                  script.parents[2] / "share/bringup/launch/vio_las2_esdf_launch.py")
+    candidates = (script.parent.parent / "launch/vio_las2_mapping_launch.py",
+                  script.parents[2] / "share/bringup/launch/vio_las2_mapping_launch.py")
     path = next((item for item in candidates if item.is_file()), None)
     if path is None:
         raise ValueError("The installed reconstruction launch contract is missing")
@@ -51,6 +52,7 @@ def validate_launch_arguments(options, *, extra_launch_files=()):
 
 
 def launch_text(value):
+    """Convert a validated scalar to ROS launch text with lowercase Boolean values."""
     if isinstance(value, bool):
         return str(value).lower()
     if not isinstance(value, (str, int, float)):
@@ -61,6 +63,7 @@ def launch_text(value):
 
 
 def resource(profile_dir, value, name, optional=False):
+    """Resolve an existing profile resource, allowing an omitted optional path."""
     if optional and not value:
         return None
     if not isinstance(value, str) or not value:
@@ -158,6 +161,7 @@ def prepare(profile_path, directory, *, mapping, slam, record, fps, domain,
     calibration_data = calibration.read_bytes()
     imu_data = imu_calibration.read_bytes() if imu_calibration else None
     camera = load_json(camera_source)
+    apply_left_eye_side(camera, options.pop("left_eye_side", "config"))
     if require_mapping(camera.get("input", {}), "input").get("type", "uvc") != "uvc":
         raise ValueError("Live UVC input required; use the replay launch for files")
     if require_mapping(camera.get("camera"), "camera").get("input_format") != "mjpeg":
@@ -247,6 +251,7 @@ def prepare(profile_path, directory, *, mapping, slam, record, fps, domain,
 
 
 def main():
+    """Prepare a VIO session snapshot or validate the selected launch arguments."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", type=Path)
     parser.add_argument("directory", type=Path)

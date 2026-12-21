@@ -14,6 +14,20 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1]
 SDK = SOURCE.parents[3]
+SDK_BUILD_ORDER = (
+    "components/multimedia/mpp",
+    "components/perception/stereo_matching",
+    "components/peripherals/imu",
+    "components/slam/spacemit_vslam",
+    "components/slam/spacemit_mapping",
+)
+ROS_PACKAGES = (
+    "common", "camera_io", "vio", "las2", "mapping", "navigation_bridge", "rtsp_preview", "bringup",
+)
+GO2_PACKAGES = (
+    "pct_global_planner", "scan_planner_msgs", "plan_env", "path_searching",
+    "bspline_opt", "traj_utils", "scan_planner",
+)
 
 
 class OriginalSdkBuildTest(unittest.TestCase):
@@ -37,35 +51,38 @@ class OriginalSdkBuildTest(unittest.TestCase):
         for tag in ("depend", "build_depend", "exec_depend"):
             for dependency in manifest.findall(tag):
                 (self.sdk / dependency.text.strip()).mkdir(parents=True, exist_ok=True)
-        for key in (
-            "components/multimedia/mpp",
-            "components/perception/stereo_matching",
-            "components/peripherals/imu",
+        ros_dependencies = (
             "middleware/ros2/peripherals/imu",
             "components/multimedia/mpp/test/ros2_mpp_msgs",
-        ):
+        )
+        for key in (*SDK_BUILD_ORDER, *ros_dependencies):
             path = self.sdk / key
             name = path.name
-            build_type = "ament_cmake" if key in (
-                "middleware/ros2/peripherals/imu",
-                "components/multimedia/mpp/test/ros2_mpp_msgs",
-            ) else "cmake"
+            build_type = "ament_cmake" if key in ros_dependencies else "cmake"
+            # The SDK de-duplicates this shared dependency during its depth-first traversal.
+            depends = ""
+            if name == "spacemit_vslam":
+                depends = "<depend>components/perception/stereo_matching</depend>\n"
             (path / "CMakeLists.txt").write_text(
                 f"cmake_minimum_required(VERSION 3.22)\nproject({name})\n"
             )
             (path / "package.xml").write_text(
-                f"<package><name>{name}</name>"
+                f"<package><name>{name}</name>\n{depends}"
                 f"<export><build_type>{build_type}</build_type></export></package>\n"
             )
-        package_groups = (
-            ("modules", ("camera", "mapping", "vslam")),
-            ("src", ("common", "camera_io", "vio", "las2", "esdf_drm", "bringup")),
-        )
-        for directory, packages in package_groups:
-            for name in packages:
-                path = self.project / directory / name
-                path.mkdir(parents=True, exist_ok=True)
-                (path / "package.xml").write_text(f"<package><name>{name}</name></package>\n")
+        self.go2_source = self.project / "modules/go2_navigation/src"
+        local_planner = self.go2_source / "local/scan_planner"
+        packages = {name: self.project / "src" / name for name in ROS_PACKAGES}
+        packages["camera"] = self.project / "modules/camera"
+        packages["pct_global_planner"] = self.go2_source / "global/pct_global_planner"
+        packages.update({name: local_planner / name for name in GO2_PACKAGES[1:-1]})
+        packages["scan_planner"] = local_planner / "plan_manage"
+        for name, path in packages.items():
+            path.mkdir(parents=True, exist_ok=True)
+            (path / "CMakeLists.txt").write_text(
+                f"cmake_minimum_required(VERSION 3.22)\nproject({name})\n"
+            )
+            (path / "package.xml").write_text(f"<package><name>{name}</name></package>\n")
         self.ros = self.sdk / "ros-setup.bash"
         self.ros.write_text(":\n")
         self.record = self.sdk / "commands.jsonl"
@@ -235,9 +252,10 @@ class OriginalSdkBuildTest(unittest.TestCase):
             configured,
             [str(path) for path in (
                 self.sdk / "components/multimedia/mpp", self.project / "modules/camera",
-                self.project / "modules/mapping",
+                self.sdk / "components/slam/spacemit_mapping",
                 self.sdk / "components/perception/stereo_matching",
-                self.project / "modules/vslam", self.sdk / "components/peripherals/imu",
+                self.sdk / "components/slam/spacemit_vslam",
+                self.sdk / "components/peripherals/imu",
             )],
         )
         stereo_matching_config = next(
@@ -268,9 +286,14 @@ class OriginalSdkBuildTest(unittest.TestCase):
             args[start:end],
             [
                 str(self.project / "src"),
+                str(self.go2_source),
                 str(self.sdk / "middleware/ros2/peripherals/imu"),
                 str(self.sdk / "components/multimedia/mpp/test/ros2_mpp_msgs"),
             ],
+        )
+        selected = args[end + 1:args.index("--merge-install")]
+        self.assertEqual(
+            selected, ["peripherals_imu_node", "mpp_msgs", *ROS_PACKAGES, *GO2_PACKAGES],
         )
         self.assertNotIn(str(self.project / "modules"), args)
         self.assertIn(f"-DMPP_BUILD_DIR={self.output}/staging", args)
@@ -302,31 +325,69 @@ class OriginalSdkBuildTest(unittest.TestCase):
     def test_layout_check_reads_sdk_dependencies_from_package_xml(self):
         result = self.invoke("--check")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        checks = json.loads(result.stdout)["dependencies"]
+        report = json.loads(result.stdout)
+        self.assertEqual(report["native_modules"], ["camera"])
+        self.assertEqual(report["ros_packages"], [*ROS_PACKAGES, *GO2_PACKAGES])
+        self.assertEqual(report["missing_paths"], [])
+        checks = report["dependencies"]
         for dependency in (
-            "components/perception/stereo_matching",
+            *SDK_BUILD_ORDER,
             "middleware/ros2/peripherals/imu",
             "components/multimedia/mpp/test/ros2_mpp_msgs",
         ):
             with self.subTest(dependency=dependency):
                 self.assertTrue(checks[dependency]["present"])
-                shutil.rmtree(self.sdk / dependency)
+                cmake = self.sdk / dependency / "CMakeLists.txt"
+                hidden = cmake.with_suffix(".bak")
+                cmake.rename(hidden)
                 result = self.invoke("--check")
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertFalse(json.loads(result.stdout)["dependencies"][dependency]["present"])
-                (self.sdk / dependency).mkdir(parents=True)
+                report = json.loads(result.stdout)
+                self.assertFalse(report["dependencies"][dependency]["present"])
+                self.assertEqual(report["missing_paths"], [str(cmake)])
+                hidden.rename(cmake)
+        self.assertFalse(self.record.exists())
+
+    def test_missing_planner_and_camera_report_paths_and_stop_before_cmake(self):
+        manifest = self.go2_source / "local/scan_planner/plan_manage/package.xml"
+        manifest.unlink()
+        camera = self.project / "modules/camera/CMakeLists.txt"
+        camera.unlink()
+        result = self.invoke("--check")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["missing_packages"], ["scan_planner"])
+        self.assertEqual(report["missing_modules"], ["camera"])
+        self.assertEqual(report["missing_paths"], [str(manifest), str(camera)])
+        result = self.invoke()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(manifest), result.stdout + result.stderr)
+        self.assertIn(str(camera), result.stdout + result.stderr)
         self.assertFalse(self.record.exists())
 
     def test_sdk_nonros_closure_excludes_ros_build_and_runtime_dependencies(self):
         result = self.dependency_closure()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.splitlines(), [
-            "components/multimedia/mpp",
-            "components/perception/stereo_matching",
-            "components/peripherals/imu",
-        ])
+        self.assertEqual(result.stdout.splitlines(), list(SDK_BUILD_ORDER))
         manifest = self.project / "package.xml"
         tree = ET.parse(manifest)
+        # With no direct stereo dependency the nested VSLAM requirement is still resolved.
+        root = tree.getroot()
+        stereo = next(
+            item for item in root.findall("depend")
+            if item.text == "components/perception/stereo_matching"
+        )
+        root.remove(stereo)
+        tree.write(manifest)
+        transitive = self.dependency_closure()
+        self.assertEqual(transitive.returncode, 0, transitive.stdout + transitive.stderr)
+        self.assertEqual(transitive.stdout.splitlines(), [
+            "components/multimedia/mpp",
+            "components/peripherals/imu",
+            "components/perception/stereo_matching",
+            "components/slam/spacemit_vslam",
+            "components/slam/spacemit_mapping",
+        ])
         ET.SubElement(tree.getroot(), "depend").text = "middleware/ros2/peripherals/imu"
         tree.write(manifest)
         rejected = self.dependency_closure()
@@ -343,22 +404,29 @@ class OriginalSdkBuildTest(unittest.TestCase):
         result = self.invoke_with_deps()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         commands = self.commands()
-        self.assertEqual(len(commands), 28)
+        prebuild_count = 3 * len(SDK_BUILD_ORDER)
+        self.assertEqual(len(commands), prebuild_count + 19)
+        prebuild, custom = commands[:prebuild_count], commands[prebuild_count:]
         self.assertEqual(
-            [item["args"][1] for item in commands[:9] if item["args"][0] == "-S"],
-            [str(self.sdk / key) for key in (
-                "components/multimedia/mpp",
-                "components/perception/stereo_matching",
-                "components/peripherals/imu",
-            )],
+            [item["args"][1] for item in prebuild if item["args"][0] == "-S"],
+            [str(self.sdk / key) for key in SDK_BUILD_ORDER],
         )
         self.assertEqual(
-            [item["sdk_lock_held"] for item in commands[:9]],
-            [False, False, True] * 3,
+            [item["sdk_lock_held"] for item in prebuild],
+            [False, False, True] * len(SDK_BUILD_ORDER),
         )
-        self.assertTrue(all(item["sdk_lock_held"] for item in commands[9:]))
+        self.assertTrue(all(item["sdk_lock_held"] for item in custom))
+        # The custom stage reconfigures the same build trees to keep CMake incremental.
+        custom_trees = {
+            item["args"][1]: item["args"][item["args"].index("-B") + 1]
+            for item in custom if item["args"][0] == "-S"
+        }
+        for item in prebuild:
+            args = item["args"]
+            if args[0] == "-S":
+                self.assertEqual(custom_trees[args[1]], args[args.index("-B") + 1])
         self.assertEqual([item["tool"] for item in commands].count("colcon"), 1)
-        native_builds = [item for item in commands[9:-1] if item["args"][0] == "--build"]
+        native_builds = [item for item in custom if item["args"][0] == "--build"]
         self.assertEqual(len(native_builds), 6)
         for item in native_builds:
             self.assertEqual(item["args"][-2:], ["--parallel", "8"])
@@ -373,6 +441,7 @@ class OriginalSdkBuildTest(unittest.TestCase):
         start, end = args.index("--base-paths") + 1, args.index("--packages-select")
         self.assertEqual(args[start:end], [
             str(self.project / "src"),
+            str(self.go2_source),
             str(self.sdk / "middleware/ros2/peripherals/imu"),
             str(self.sdk / "components/multimedia/mpp/test/ros2_mpp_msgs"),
         ])
@@ -381,7 +450,7 @@ class OriginalSdkBuildTest(unittest.TestCase):
         self.env["TEST_FAIL_SOURCE"] = "modules/camera"
         result = self.invoke_with_deps()
         self.assertEqual(result.returncode, 17, result.stdout + result.stderr)
-        self.assertEqual(len(self.commands()), 13)
+        self.assertEqual(len(self.commands()), 3 * len(SDK_BUILD_ORDER) + 4)
         self.assertTrue(all(item["tool"] == "cmake" for item in self.commands()))
 
     def test_missing_project_system_dependency_stops_before_build_or_install(self):
@@ -391,10 +460,8 @@ class OriginalSdkBuildTest(unittest.TestCase):
         self.assertIn("Missing required dependencies: libavformat-dev", result.stdout)
         self.assertIn("System dependency check/installation failed", result.stderr)
         checked = self.system_record.read_text().splitlines()
-        required = [
-            dependency.text.strip()
-            for dependency in ET.parse(self.project / "package.xml").getroot().findall("system_depend")
-        ]
+        manifest = ET.parse(self.project / "package.xml").getroot()
+        required = [dependency.text.strip() for dependency in manifest.findall("system_depend")]
         self.assertIn("libavformat-dev", required)
         self.assertEqual(set(checked), set(required))
         self.assertFalse(self.record.exists())

@@ -1,0 +1,18 @@
+# SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
+# Adjusted minimum command speeds on 2026-12-02.
+closed_loop_controller:
+  ros__parameters:
+    use_sim_time: false
+    time_forward: 0.8
+    heading_error_threshold: 0.8
+    kp_pos: 0.8
+    kp_yaw: 1.5
+    max_vx: 0.75
+    max_vy: 0.35
+    max_vyaw: 1.0
+    min_vx: 0.11
+    min_vy: 0.0
+    min_vyaw: 0.11
+    finish_dist: 0.15
+    localization_state_timeout_sec: 0.5
+    odom_timeout_sec: 0.5

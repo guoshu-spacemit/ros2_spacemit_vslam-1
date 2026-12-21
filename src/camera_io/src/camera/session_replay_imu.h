@@ -1,5 +1,10 @@
+/**
+ * @file session_replay_imu.h
+ * @brief Read inertial records in the session time base.
+ */
 #ifndef SESSION_REPLAY_IMU_H
 #define SESSION_REPLAY_IMU_H
+
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -15,15 +20,15 @@ namespace camera_io::replay
 
 // camera_sdk_embedded's signed 16-bit +/-1000 deg/s, +/-4g wire format.
 // This is NOT a generic rounding rule for arbitrary IMU sources.
-inline float embedded_imu_scale(bool gyro)
+inline float EmbeddedImuScale(bool gyro)
 {
-    constexpr float pi = 3.14159265358979323846f;
-    return gyro ? 1000.0f * pi / (180.0f * 32768.0f) : 4.0f * 9.80665f / 32768.0f;
+    constexpr float kPi = 3.14159265358979323846f;
+    return gyro ? 1000.0f * kPi / (180.0f * 32768.0f) : 4.0f * 9.80665f / 32768.0f;
 }
 
-inline float recover_embedded_imu(double saved, bool gyro)
+inline float RecoverEmbeddedImu(double saved, bool gyro)
 {
-    const float scale = embedded_imu_scale(gyro);
+    const float scale = EmbeddedImuScale(gyro);
     if (!std::isfinite(saved) || saved / scale < -32768.5 || saved / scale >= 32767.5)
         throw std::runtime_error("invalid embedded IMU sidecar value");
     const float restored = static_cast<float>(std::lround(saved / scale)) * scale;
@@ -41,7 +46,7 @@ struct ReplayImu
 {
     std::uint64_t stamp{};
     std::array<double, 4> orientation{};
-    std::array<float, 6> motion{}; // gx gy gz ax ay az
+    std::array<float, 6> motion{};  // gx gy gz ax ay az
 };
 
 // Streaming reader: a long recording does not allocate an unbounded IMU array.
@@ -54,11 +59,14 @@ public:
         std::string header;
         if (!std::getline(input_, header) || header != "timestamp_ns qx qy qz qw gx gy gz ax ay az")
             throw std::runtime_error("invalid IMU sidecar header");
-        advance();
+        Advance();
     }
-    bool available() const { return available_; }
-    const ReplayImu& row() const { return row_; }
-    void advance()
+
+    bool Available() const { return available_; }
+
+    const ReplayImu& Row() const { return row_; }
+
+    void Advance()
     {
         std::string line;
         if (!std::getline(input_, line))
@@ -84,7 +92,7 @@ public:
             double value{};
             if (!(values >> value))
                 throw std::runtime_error("truncated IMU sidecar");
-            row_.motion[i] = recover_embedded_imu(value, i < 3);
+            row_.motion[i] = RecoverEmbeddedImu(value, i < 3);
         }
         std::string extra;
         if (values >> extra)
@@ -93,23 +101,24 @@ public:
         available_ = true;
     }
 
-    void verify(std::uint64_t stamp, const std::array<float, 6>& motion)
+    void Verify(std::uint64_t stamp, const std::array<float, 6>& motion)
     {
         while (available_ && row_.stamp < stamp)
-            advance();
+            Advance();
         if (available_ && row_.stamp == stamp)
         {
             if (motion != row_.motion)
                 throw std::runtime_error("embedded/sidecar IMU disagreement");
             ++verified_;
-            advance();
+            Advance();
         }
         else if (verified_ != 0)
         {
             throw std::runtime_error("missing IMU sidecar sample");
         }
     }
-    std::size_t verified() const { return verified_; }
+
+    std::size_t Verified() const { return verified_; }
 
 private:
     std::ifstream input_;
@@ -118,6 +127,6 @@ private:
     std::uint64_t previous_{0};
     std::size_t verified_{0};
 };
-} // namespace camera_io::replay
+}  // namespace camera_io::replay
 
-#endif // SESSION_REPLAY_IMU_H
+#endif  // SESSION_REPLAY_IMU_H

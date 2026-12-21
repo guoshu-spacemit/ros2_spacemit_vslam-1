@@ -1,5 +1,10 @@
+/**
+ * @file host_packet_pool.h
+ * @brief Reuse host packet storage while the recording worker is active.
+ */
 #ifndef HOST_PACKET_POOL_H
 #define HOST_PACKET_POOL_H
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -30,6 +35,7 @@ class HostPacketPool
                 free.push_back(i);
             }
         }
+
         std::mutex mutex;
         std::vector<std::unique_ptr<std::uint8_t[]>> buffers;
         std::vector<std::size_t> free;
@@ -43,14 +49,17 @@ public:
             : state_(std::move(state)), index_(index)
         {
         }
+
         ~Lease()
         {
             std::lock_guard<std::mutex> lock(state_->mutex);
             state_->free.push_back(index_);
         }
+
         Lease(const Lease&) = delete;
         Lease& operator=(const Lease&) = delete;
-        std::uint8_t* data() const { return state_->buffers[index_].get(); }
+
+        std::uint8_t* Data() const { return state_->buffers[index_].get(); }
 
     private:
         std::shared_ptr<State> state_;
@@ -62,7 +71,7 @@ public:
     {
     }
 
-    std::unique_ptr<Lease> acquire(std::size_t bytes)
+    std::unique_ptr<Lease> Acquire(std::size_t bytes)
     {
         if (bytes == 0 || bytes > bytes_)
             throw std::runtime_error("MJPEG packet exceeds host staging capacity");
@@ -80,6 +89,6 @@ private:
     std::size_t bytes_;
 };
 
-} // namespace camera_io::recording
+}  // namespace camera_io::recording
 
-#endif // HOST_PACKET_POOL_H
+#endif  // HOST_PACKET_POOL_H

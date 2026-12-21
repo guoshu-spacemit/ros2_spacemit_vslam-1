@@ -1,0 +1,20 @@
+pct_global_planner:
+  ros__parameters:
+    # A tomogram and live odometry in the same frame are required.
+    frame_id: world
+    body_height: 0.4
+    goal_is_body_height: false
+    goal_use_current_height: false
+    cost_threshold: 20.0
+    step_cost_weight: 1.0
+    # Optional actual-height adjacency; original PCT gateways remain default.
+    surface_adjacency: false
+    max_step_height: 0.3
+    clearance_enabled: true
+    preferred_clearance: 0.5
+    clearance_cost: 20.0
+    snap_radius: 0.6
+    snap_height_tolerance: 1.0
+    odom_timeout: 1.0
+    status_topic: /pct/status
+    visualization_path_topic: /pct/path

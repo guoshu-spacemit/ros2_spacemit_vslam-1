@@ -14,7 +14,7 @@ namespace camera_sdk
 namespace
 {
 
-bool is_camera_key(const std::string& key)
+bool IsCameraKey(const std::string& key)
 {
     if (key.size() < 4 || key.compare(0, 3, "cam") != 0)
         return false;
@@ -22,10 +22,13 @@ bool is_camera_key(const std::string& key)
         key.begin() + 3, key.end(), [](unsigned char value) { return std::isdigit(value) != 0; });
 }
 
-int camera_index(const std::string& key) { return std::stoi(key.substr(3)); }
+int CameraIndex(const std::string& key)
+{
+    return std::stoi(key.substr(3));
+}
 
 template <std::size_t Size, typename Value>
-std::array<Value, Size> load_fixed_sequence(const YAML::Node& node, const std::string& field)
+std::array<Value, Size> LoadFixedSequence(const YAML::Node& node, const std::string& field)
 {
     if (!node || !node.IsSequence() || node.size() != Size)
     {
@@ -39,7 +42,7 @@ std::array<Value, Size> load_fixed_sequence(const YAML::Node& node, const std::s
     return result;
 }
 
-Transform4d load_transform(const YAML::Node& node, const std::string& field)
+Transform4d LoadTransform(const YAML::Node& node, const std::string& field)
 {
     if (!node || !node.IsSequence() || node.size() != 4)
     {
@@ -60,15 +63,15 @@ Transform4d load_transform(const YAML::Node& node, const std::string& field)
     return result;
 }
 
-KalibrCamera load_camera(const std::string& name, const YAML::Node& node)
+KalibrCamera LoadCamera(const std::string& name, const YAML::Node& node)
 {
     KalibrCamera camera;
     camera.name = name;
     camera.camera_model = node["camera_model"].as<std::string>();
     camera.distortion_model = node["distortion_model"].as<std::string>();
     camera.rostopic = node["rostopic"].as<std::string>("");
-    camera.intrinsics = load_fixed_sequence<4, double>(node["intrinsics"], name + ".intrinsics");
-    camera.resolution = load_fixed_sequence<2, int>(node["resolution"], name + ".resolution");
+    camera.intrinsics = LoadFixedSequence<4, double>(node["intrinsics"], name + ".intrinsics");
+    camera.resolution = LoadFixedSequence<2, int>(node["resolution"], name + ".resolution");
     if (camera.resolution[0] <= 0 || camera.resolution[1] <= 0)
     {
         throw std::runtime_error(name + ".resolution must be positive");
@@ -97,11 +100,11 @@ KalibrCamera load_camera(const std::string& name, const YAML::Node& node)
     }
     if (node["T_cam_imu"])
     {
-        camera.t_cam_imu = load_transform(node["T_cam_imu"], name + ".T_cam_imu");
+        camera.t_cam_imu = LoadTransform(node["T_cam_imu"], name + ".T_cam_imu");
     }
     if (node["T_cn_cnm1"])
     {
-        camera.t_cn_cnm1 = load_transform(node["T_cn_cnm1"], name + ".T_cn_cnm1");
+        camera.t_cn_cnm1 = LoadTransform(node["T_cn_cnm1"], name + ".T_cn_cnm1");
     }
     if (node["timeshift_cam_imu"])
     {
@@ -110,15 +113,20 @@ KalibrCamera load_camera(const std::string& name, const YAML::Node& node)
     return camera;
 }
 
-} // namespace
+}  // namespace
 
-bool KalibrCalibration::has_imu_extrinsics() const
+bool KalibrCalibration::HasImuExtrinsics() const
 {
     return std::any_of(cameras.begin(), cameras.end(),
         [](const KalibrCamera& camera) { return camera.t_cam_imu.has_value(); });
 }
 
-KalibrCalibration load_kalibr_calibration(const std::string& path)
+bool KalibrCalibration::has_imu_extrinsics() const
+{
+    return HasImuExtrinsics();
+}
+
+KalibrCalibration LoadKalibrCalibration(const std::string& path)
 {
     YAML::Node root;
     try
@@ -138,9 +146,9 @@ KalibrCalibration load_kalibr_calibration(const std::string& path)
     for (const auto& entry : root)
     {
         const std::string key = entry.first.as<std::string>();
-        if (!is_camera_key(key))
+        if (!IsCameraKey(key))
             continue;
-        indexed.emplace_back(camera_index(key), load_camera(key, entry.second));
+        indexed.emplace_back(CameraIndex(key), LoadCamera(key, entry.second));
     }
     if (indexed.empty())
     {
@@ -160,4 +168,9 @@ KalibrCalibration load_kalibr_calibration(const std::string& path)
     return calibration;
 }
 
-} // namespace camera_sdk
+KalibrCalibration load_kalibr_calibration(const std::string& path)
+{
+    return LoadKalibrCalibration(path);
+}
+
+}  // namespace camera_sdk

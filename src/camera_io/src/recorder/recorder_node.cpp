@@ -12,7 +12,7 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
-#include <filesystem> // NOLINT(build/c++17): This target requires C++17.
+#include <filesystem>  // NOLINT(build/c++17): This target requires C++17.
 #include <fstream>
 #include <functional>
 #include <iomanip>
@@ -74,7 +74,7 @@ struct RecorderConfig
     std::vector<ImuConfig> imus;
 };
 
-RecorderConfig load_config(const std::string& path)
+RecorderConfig LoadConfig(const std::string& path)
 {
     boost::property_tree::ptree root;
     boost::property_tree::read_json(path, root);
@@ -121,7 +121,7 @@ RecorderConfig load_config(const std::string& path)
     return config;
 }
 
-std::string session_name()
+std::string SessionName()
 {
     const auto now = std::chrono::system_clock::now();
     const std::time_t time = std::chrono::system_clock::to_time_t(now);
@@ -132,7 +132,7 @@ std::string session_name()
     return stream.str();
 }
 
-std::uint64_t stamp_ns(const builtin_interfaces::msg::Time& stamp)
+std::uint64_t StampNs(const builtin_interfaces::msg::Time& stamp)
 {
     return static_cast<std::uint64_t>(stamp.sec) * 1000000000ULL +
         static_cast<std::uint64_t>(stamp.nanosec);
@@ -181,7 +181,7 @@ public:
     ImportedBuffer(const ImportedBuffer&) = delete;
     ImportedBuffer& operator=(const ImportedBuffer&) = delete;
 
-    std::uint8_t* data() const { return static_cast<std::uint8_t*>(address_); }
+    std::uint8_t* Data() const { return static_cast<std::uint8_t*>(address_); }
 
 private:
     UL handle_{0};
@@ -204,12 +204,12 @@ public:
         }
     }
 
-    ~MjpegWriter() { cleanup(); }
+    ~MjpegWriter() { Cleanup(); }
 
     MjpegWriter(const MjpegWriter&) = delete;
     MjpegWriter& operator=(const MjpegWriter&) = delete;
 
-    bool write(
+    bool Write(
         const mpp_msgs::msg::MppVideoFrameDesc& message, const std::uint8_t* retained = nullptr)
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -218,11 +218,11 @@ public:
         {
             try
             {
-                initialize(message);
+                Initialize(message);
             }
             catch (...)
             {
-                cleanup();
+                Cleanup();
                 throw;
             }
         }
@@ -239,7 +239,7 @@ public:
         if (retained == nullptr)
         {
             imported = std::make_unique<ImportedBuffer>(message.token);
-            retained = imported->data();
+            retained = imported->Data();
         }
         const std::uint8_t* data = retained;
         if (data[0] != 0xff || data[1] != 0xd8 || data[bytes - 2] != 0xff ||
@@ -248,7 +248,7 @@ public:
             throw std::runtime_error("invalid MJPEG SOI/EOI markers");
         }
 
-        const std::uint64_t timestamp = stamp_ns(message.header.stamp);
+        const std::uint64_t timestamp = StampNs(message.header.stamp);
         if (!first_timestamp_ns_)
         {
             first_timestamp_ns_ = timestamp;
@@ -295,16 +295,16 @@ public:
         return initialized_now;
     }
 
-    const CameraConfig& config() const { return config_; }
+    const CameraConfig& GetConfig() const { return config_; }
 
-    std::pair<std::uint32_t, std::uint32_t> dimensions() const
+    std::pair<std::uint32_t, std::uint32_t> Dimensions() const
     {
         std::lock_guard<std::mutex> lock(mutex_);
         return {width_, height_};
     }
 
 private:
-    void cleanup() noexcept
+    void Cleanup() noexcept
     {
         if (format_ == nullptr)
         {
@@ -324,7 +324,7 @@ private:
         header_written_ = false;
     }
 
-    void initialize(const mpp_msgs::msg::MppVideoFrameDesc& message)
+    void Initialize(const mpp_msgs::msg::MppVideoFrameDesc& message)
     {
         if (message.width == 0 || message.height == 0)
         {
@@ -401,15 +401,16 @@ public:
         std::size_t buffer_bytes, std::function<void()> initialized, rclcpp::Logger logger,
         const std::filesystem::path& directory)
         : writer_(std::move(writer)), capacity_(capacity), buffer_bytes_(buffer_bytes),
-            pool_(capacity + 2, buffer_bytes), initialized_(std::move(initialized)), logger_(logger),
-            summary_path_(directory / (writer_->config().name + "_writer_summary.json"))
+            pool_(capacity + 2, buffer_bytes), initialized_(std::move(initialized)),
+            logger_(logger),
+            summary_path_(directory / (writer_->GetConfig().name + "_writer_summary.json"))
     {
-        thread_ = std::thread(&CameraWriteWorker::run, this);
+        thread_ = std::thread(&CameraWriteWorker::Run, this);
     }
 
-    ~CameraWriteWorker() { stop(); }
+    ~CameraWriteWorker() { Stop(); }
 
-    void stop()
+    void Stop()
     {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -420,7 +421,7 @@ public:
             thread_.join();
     }
 
-    void enqueue(const mpp_msgs::msg::MppVideoFrameDesc::SharedPtr& message)
+    void Enqueue(const mpp_msgs::msg::MppVideoFrameDesc::SharedPtr& message)
     {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -446,10 +447,10 @@ public:
             const auto bytes = message->plane_size_valid[0];
             if (bytes < 4 || bytes > message->total_size || bytes > buffer_bytes_)
                 throw std::runtime_error("MJPEG packet exceeds configured staging "
-                                            "buffer or descriptor size");
-            staged = pool_.acquire(bytes);
+                                        "buffer or descriptor size");
+            staged = pool_.Acquire(bytes);
             ImportedBuffer source(message->token);
-            std::memcpy(staged->data(), source.data(), bytes);
+            std::memcpy(staged->Data(), source.Data(), bytes);
             // Source import is released here, before queueing or any file I/O.
         }
         catch (...)
@@ -474,7 +475,8 @@ private:
         mpp_msgs::msg::MppVideoFrameDesc::SharedPtr message;
         std::unique_ptr<camera_io::recording::HostPacketPool::Lease> staged;
     };
-    void run()
+
+    void Run()
     {
         for (;;)
         {
@@ -490,7 +492,7 @@ private:
             const auto start = std::chrono::steady_clock::now();
             try
             {
-                const bool initialized = writer_->write(*frame.message, frame.staged->data());
+                const bool initialized = writer_->Write(*frame.message, frame.staged->Data());
                 frame.staged.reset();
                 ++written_;
                 if (initialized)
@@ -499,8 +501,8 @@ private:
             catch (const std::exception& error)
             {
                 ++write_errors_;
-                RCLCPP_ERROR(
-                    logger_, "%s video writer: %s", writer_->config().name.c_str(), error.what());
+                RCLCPP_ERROR(logger_, "%s video writer: %s", writer_->GetConfig().name.c_str(),
+                    error.what());
             }
             max_write_ms_ = std::max(max_write_ms_,
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
@@ -517,6 +519,7 @@ private:
                 << ",\"max_write_ms\":" << max_write_ms_ << ",\"max_stage_ms\":" << max_stage_ms_
                 << "}\n";
     }
+
     std::shared_ptr<MjpegWriter> writer_;
     std::size_t capacity_;
     std::size_t buffer_bytes_;
@@ -551,10 +554,10 @@ public:
         output_ << std::setprecision(std::numeric_limits<double>::max_digits10);
     }
 
-    void write(const sensor_msgs::msg::Imu& message)
+    void Write(const sensor_msgs::msg::Imu& message)
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        output_ << stamp_ns(message.header.stamp) << ' ' << message.orientation.x << ' '
+        output_ << StampNs(message.header.stamp) << ' ' << message.orientation.x << ' '
                 << message.orientation.y << ' ' << message.orientation.z << ' '
                 << message.orientation.w << ' ' << message.angular_velocity.x << ' '
                 << message.angular_velocity.y << ' ' << message.angular_velocity.z << ' '
@@ -562,7 +565,7 @@ public:
                 << message.linear_acceleration.z << '\n';
     }
 
-    const ImuConfig& config() const { return config_; }
+    const ImuConfig& GetConfig() const { return config_; }
 
 private:
     ImuConfig config_;
@@ -580,9 +583,9 @@ public:
         {
             throw std::runtime_error("config_file parameter is required");
         }
-        config_ = load_config(config_file);
+        config_ = LoadConfig(config_file);
         const auto session_directory = declare_parameter<std::string>("session_directory", "");
-        session_directory_ = session_directory.empty() ? config_.output_dir / session_name()
+        session_directory_ = session_directory.empty() ? config_.output_dir / SessionName()
                                                         : std::filesystem::path(session_directory);
         if (std::filesystem::exists(session_directory_ / "manifest.json"))
         {
@@ -607,7 +610,7 @@ public:
             throw std::runtime_error("invalid camera_write_buffer_bytes");
         if (video_queue_depth < 0 || video_queue_depth > 128)
             throw std::runtime_error("invalid camera_write_queue_depth");
-        write_manifest();
+        WriteManifest();
         for (const auto& camera : config_.cameras)
         {
             auto writer = std::make_shared<MjpegWriter>(camera, session_directory_);
@@ -615,7 +618,7 @@ public:
             if (video_queue_depth > 0)
             {
                 worker = std::make_shared<CameraWriteWorker>(
-                    writer, video_queue_depth, video_buffer_bytes, [this] { write_manifest(); },
+                    writer, video_queue_depth, video_buffer_bytes, [this] { WriteManifest(); },
                     get_logger(), session_directory_);
                 camera_workers_.push_back(worker);
             }
@@ -631,17 +634,17 @@ public:
                     {
                         if (worker)
                         {
-                            worker->enqueue(message);
+                            worker->Enqueue(message);
                         }
-                        else if (writer->write(*message))
+                        else if (writer->Write(*message))
                         {
-                            write_manifest();
+                            WriteManifest();
                         }
                     }
                     catch (const std::exception& error)
                     {
                         RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000, "%s recorder: %s",
-                            writer->config().name.c_str(), error.what());
+                            writer->GetConfig().name.c_str(), error.what());
                     }
                 },
                 options));
@@ -663,7 +666,7 @@ public:
             qos.keep_last(imu.queue_depth);
             imu_subscriptions_.push_back(create_subscription<sensor_msgs::msg::Imu>(
                 imu.topic, qos, [writer](const sensor_msgs::msg::Imu::SharedPtr message)
-                { writer->write(*message); }, options));
+                { writer->Write(*message); }, options));
             callback_groups_.push_back(std::move(callback_group));
             imu_writers_.push_back(std::move(writer));
         }
@@ -675,7 +678,7 @@ public:
         camera_subscriptions_.clear();
         imu_subscriptions_.clear();
         for (auto& worker : camera_workers_)
-            worker->stop();
+            worker->Stop();
         camera_workers_.clear();
         camera_writers_.clear();
         imu_writers_.clear();
@@ -690,7 +693,7 @@ public:
     }
 
 private:
-    void write_manifest()
+    void WriteManifest()
     {
         std::lock_guard<std::mutex> lock(manifest_mutex_);
         boost::property_tree::ptree root;
@@ -709,9 +712,9 @@ private:
             entry.put("nominal_fps", camera.nominal_fps);
             for (const auto& writer : camera_writers_)
             {
-                if (writer->config().name == camera.name)
+                if (writer->GetConfig().name == camera.name)
                 {
-                    const auto dimensions = writer->dimensions();
+                    const auto dimensions = writer->Dimensions();
                     entry.put("actual_width", dimensions.first);
                     entry.put("actual_height", dimensions.second);
                     break;
@@ -739,7 +742,7 @@ private:
     std::mutex manifest_mutex_;
 };
 
-} // namespace
+}  // namespace
 
 int main(int argc, char** argv)
 {

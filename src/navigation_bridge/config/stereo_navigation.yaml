@@ -1,0 +1,16 @@
+# Left optical center in base_link (ROS FLU): forward 0.28 m, left 0.03 m, up 0.12 m.
+# Mount roll/pitch/yaw are zero. The quaternion below only converts
+# camera optical axes (right/down/forward) to ROS FLU (forward/left/up).
+/**:
+  ros__parameters:
+    base_from_left.translation: [0.28, 0.03, 0.12]
+    base_from_left.quaternion_xyzw: [-0.5, 0.5, -0.5, 0.5]
+    cloud_publish_hz: 20.0
+    emit_clear_rays: false
+    depth_sampling_mode: adaptive_edges
+    skip_pixel: 4
+    adaptive_depth_jump_absolute_m: 0.10
+    adaptive_depth_jump_relative: 0.02
+    depth_flying_pixel_filter_enabled: true
+    depth_flying_pixel_absolute_m: 0.06
+    depth_flying_pixel_relative: 0.03

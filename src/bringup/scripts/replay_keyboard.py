@@ -24,9 +24,11 @@ class KeyParser:
     """Parse split ANSI/SS3 arrow sequences without treating Left as control."""
 
     def __init__(self):
+        """Start with an empty escape sequence buffer."""
         self.escape = bytearray()
 
     def feed(self, data):
+        """Decode input bytes into commands while retaining incomplete escape sequences."""
         commands = []
         for value in data:
             if self.escape:
@@ -59,11 +61,13 @@ class TerminalInput:
     """Keep signal keys enabled and restore terminal settings on every exit."""
 
     def __init__(self, fd):
+        """Associate a key parser with the supplied terminal file descriptor."""
         self.fd = fd
         self.saved = None
         self.parser = KeyParser()
 
     def __enter__(self):
+        """Save terminal settings and enable immediate input for this attachment."""
         if not os.isatty(self.fd):
             raise RuntimeError("Keyboard control requires a TTY; connect with ssh -t.")
         self.saved = termios.tcgetattr(self.fd)
@@ -75,6 +79,7 @@ class TerminalInput:
         return self
 
     def __exit__(self, *_):
+        """Restore the terminal settings saved when attaching the keyboard."""
         if self.saved is not None:
             try:
                 termios.tcsetattr(self.fd, termios.TCSANOW, self.saved)
@@ -83,6 +88,7 @@ class TerminalInput:
                 pass
 
     def read(self, timeout=0.05):
+        """Return commands, an empty list on timeout, or None for a disconnected terminal."""
         if not select.select([self.fd], [], [], timeout)[0]:
             return []
         try:
@@ -93,6 +99,7 @@ class TerminalInput:
 
 
 def parse_state(data):
+    """Decode a controller status message and validate its replay position."""
     state = json.loads(data)
     if not isinstance(state, dict) or state.get("state") not in STATES:
         raise ValueError("unknown replay state")
@@ -111,6 +118,7 @@ def parse_state(data):
 
 
 def state_line(state):
+    """Format the replay position and frame information for a plain terminal."""
     frame = state.get("frame_index")
     if frame is None:
         frame = "-"
@@ -119,6 +127,7 @@ def state_line(state):
 
 
 def positive_seconds(value):
+    """Parse a finite, strictly positive number of seconds for the command line."""
     seconds = float(value)
     if not math.isfinite(seconds) or seconds <= 0:
         raise argparse.ArgumentTypeError("must be positive and finite")
@@ -126,6 +135,7 @@ def positive_seconds(value):
 
 
 def main():
+    """Attach keyboard controls to a running session and restore the terminal on exit."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--control-topic", default="/replay/control")
     parser.add_argument("--state-topic", default="/replay/control_state")
@@ -154,6 +164,7 @@ def main():
     received = {"state": None, "invalid": False}
 
     def receive(message):
+        """Cache valid controller feedback and its local receipt time."""
         try:
             received["state"] = parse_state(message.data)
         except (ValueError, TypeError, json.JSONDecodeError):
@@ -164,6 +175,7 @@ def main():
     exit_reason = "ros_shutdown"
 
     def detach(signum, *_):
+        """Request keyboard detachment when the process receives a termination signal."""
         nonlocal exit_reason
         exit_reason = {signal.SIGINT: "interrupt", signal.SIGTERM: "terminated",
                        signal.SIGHUP: "terminal_closed"}[signum]
@@ -180,6 +192,7 @@ def main():
     dashboard = None
 
     def notice(english, chinese):
+        """Show a status message using the active terminal interface."""
         if dashboard is not None:
             dashboard.notice = chinese
         else:
@@ -210,21 +223,28 @@ def main():
                     if missing_since is None:
                         missing_since = now
                     if now - missing_since >= 2.0:
-                        notice("\nReplay node disconnected; keyboard detached. "
-                               "Check the replay log and ROS_DOMAIN_ID.", "连接已断开，请查看任务状态。")
+                        notice(
+                            "\nReplay node disconnected; keyboard detached. "
+                            "Check the replay log and ROS_DOMAIN_ID.",
+                            "连接已断开，请查看任务状态。",
+                        )
                         result = 1
                         exit_reason = "disconnected"
                         break
                 elif now - started >= options.connect_timeout_sec:
-                    notice("\nNo replay control endpoint found; keyboard detached. "
-                           "Check startup, ROS_DOMAIN_ID and the deployed replay version.",
-                           "连接超时，请查看任务状态和 ROS 域。")
+                    notice(
+                        "\nNo replay control endpoint found; keyboard detached. "
+                        "Check startup, ROS_DOMAIN_ID and the deployed replay version.",
+                        "连接超时，请查看任务状态和 ROS 域。",
+                    )
                     result = 1
                     exit_reason = "connect_timeout"
                     break
                 if received["invalid"]:
-                    notice("\nInvalid replay state received; check the deployed replay version.",
-                           "回放状态格式无效，请检查运行版本。")
+                    notice(
+                        "\nInvalid replay state received; check the deployed replay version.",
+                        "回放状态格式无效，请检查运行版本。",
+                    )
                     result = 1
                     exit_reason = "invalid_state"
                     break
@@ -259,8 +279,10 @@ def main():
                         quit_requested = True
                         break
                     if not available or state is None:
-                        notice("\nReplay is not connected yet; command ignored.",
-                               "尚未连接；此次按键未发送，请等待节点就绪。")
+                        notice(
+                            "\nReplay is not connected yet; command ignored.",
+                            "尚未连接；此次按键未发送，请等待节点就绪。",
+                        )
                         continue
                     if command == "step" and state["state"] != "paused":
                         notice("\nDown requires a paused replay.", "请先按空格暂停，再按 ↓ 单步。")
@@ -272,9 +294,11 @@ def main():
                     label = command
                     if command == "fast_forward":
                         label = f"fast_forward (+{amount:g}s source time)"
-                    chinese = {"toggle": "已请求播放/暂停，等待回放节点确认。",
-                               "step": "已请求单帧，等待处理完成。",
-                               "fast_forward": f"已请求前进 {amount:g} 秒，仍处理沿途所有目标帧。"}
+                    chinese = {
+                        "toggle": "已请求播放/暂停，等待回放节点确认。",
+                        "step": "已请求单帧，等待处理完成。",
+                        "fast_forward": f"已请求前进 {amount:g} 秒，仍处理沿途所有目标帧。",
+                    }
                     notice(f"\nCommand: {label}", chinese[command])
                 if quit_requested:
                     exit_reason = "user_detach"
@@ -295,7 +319,10 @@ def main():
     if exit_reason in ("user_detach", "interrupt") and options.ui == "plain":
         print("\n已退出键盘控制，未停止后台任务；暂停/播放状态保持不变。", flush=True)
         if not options.result_file:
-            print("通过 ros2 run bringup run_vio_session.sh control 重新接管；空格播放/暂停，↓逐帧。", flush=True)
+            print(
+                "通过 ros2 run bringup run_vio_session.sh control 重新接管；空格播放/暂停，↓逐帧。",
+                flush=True,
+            )
     if options.result_file:
         try:
             # One unique report per attachment; never overwrite an older report.

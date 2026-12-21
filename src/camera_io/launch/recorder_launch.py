@@ -10,6 +10,7 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description():
+    """Create the recorder node using the selected capture configuration file."""
     default_config = os.path.join(
         get_package_share_directory("camera_io"),
         "config",

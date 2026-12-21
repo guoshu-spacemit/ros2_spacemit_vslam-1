@@ -20,7 +20,7 @@ namespace camera_sdk::detail
 {
 namespace
 {
-int call_ioctl(int fd, unsigned long request, void* value)
+int CallIoctl(int fd, unsigned long request, void* value)
 {
     int result;
     do
@@ -29,16 +29,19 @@ int call_ioctl(int fd, unsigned long request, void* value)
     } while (result < 0 && errno == EINTR);
     return result;
 }
-[[noreturn]] void fail(const char* operation)
+
+[[noreturn]] void Fail(const char* operation)
 {
     throw std::runtime_error(std::string(operation) + ": " + std::strerror(errno));
 }
+
 struct Mapping
 {
     void* address = MAP_FAILED;
     std::size_t size = 0;
 };
 class V4l2Capture;
+
 struct V4l2Lease
 {
     std::shared_ptr<V4l2Capture> capture;
@@ -54,16 +57,18 @@ public:
     {
         try
         {
-            open();
+            Open();
         }
         catch (...)
         {
-            close();
+            Close();
             throw;
         }
     }
-    ~V4l2Capture() override { close(); }
-    void release(std::uint32_t index) noexcept
+
+    ~V4l2Capture() override { Close(); }
+
+    void Release(std::uint32_t index) noexcept
     {
         if (index == std::numeric_limits<std::uint32_t>::max())
             return;
@@ -71,11 +76,11 @@ public:
         buffer.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         buffer.memory = V4L2_MEMORY_MMAP;
         buffer.index = index;
-        if (call_ioctl(fd_, VIDIOC_QBUF, &buffer) < 0)
-            release_error();
+        if (CallIoctl(fd_, VIDIOC_QBUF, &buffer) < 0)
+            ReleaseError();
     }
 
-    std::unique_ptr<QuadFrameState> get_frame(int timeout_ms) override
+    std::unique_ptr<QuadFrameState> GetFrame(int timeout_ms) override
     {
         std::lock_guard<std::mutex> lock(get_mutex_);
         auto frame = std::make_unique<QuadFrameState>();
@@ -97,7 +102,7 @@ public:
                 if (ready > 0)
                     break;
                 if (errno != EINTR)
-                    fail("poll quad camera");
+                    Fail("poll quad camera");
                 const auto now = std::chrono::steady_clock::now();
                 if (now >= deadline)
                     return {};
@@ -112,11 +117,11 @@ public:
                 v4l2_buffer buffer{};
                 buffer.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
                 buffer.memory = V4L2_MEMORY_MMAP;
-                if (call_ioctl(fd_, VIDIOC_DQBUF, &buffer) < 0)
+                if (CallIoctl(fd_, VIDIOC_DQBUF, &buffer) < 0)
                 {
                     if (errno == EAGAIN)
                         break;
-                    fail("VIDIOC_DQBUF quad camera");
+                    Fail("VIDIOC_DQBUF quad camera");
                 }
                 if (buffer.index >= buffers_.size())
                     throw std::runtime_error("quad driver returned an invalid buffer index");
@@ -126,12 +131,12 @@ public:
                     buffer.bytesused > mapping.size || data[0] != 0xff || data[1] != 0xd8)
                 {
                     ++invalid_;
-                    release(buffer.index);
+                    Release(buffer.index);
                     continue;
                 }
                 if (lease->index != std::numeric_limits<std::uint32_t>::max())
                 {
-                    release(lease->index);
+                    Release(lease->index);
                     ++stale_;
                 }
                 lease->index = buffer.index;
@@ -145,13 +150,13 @@ public:
             remaining = static_cast<int>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
         }
-        frame->image = {QuadPixelFormat::mjpeg,
+        frame->image = {QuadPixelFormat::kMjpeg,
             static_cast<const std::uint8_t*>(buffers_[selected.index].address), selected.bytesused,
             -1, config_.width, config_.height, {}};
         frame->views = views_;
         auto& metadata = frame->metadata;
         metadata.frame_index = ++delivered_;
-        metadata.host_received_ns = quad_host_now_ns();
+        metadata.host_received_ns = QuadHostNowNs();
         metadata.source_sequence = selected.sequence;
         metadata.source_sequence_valid = true;
         metadata.driver_flags = selected.flags;
@@ -165,20 +170,20 @@ public:
                 selected.timestamp.tv_usec;
             if ((selected.flags & V4L2_BUF_FLAG_TIMESTAMP_MASK) ==
                 V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC)
-                metadata.clock = QuadClock::v4l2_monotonic;
+                metadata.clock = QuadClock::kV4l2Monotonic;
         }
         return frame;
     }
 
 private:
-    void open()
+    void Open()
     {
         fd_ = ::open(config_.device.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
         if (fd_ < 0)
-            fail("open quad UVC device");
+            Fail("open quad UVC device");
         v4l2_capability capability{};
-        if (call_ioctl(fd_, VIDIOC_QUERYCAP, &capability) < 0)
-            fail("VIDIOC_QUERYCAP");
+        if (CallIoctl(fd_, VIDIOC_QUERYCAP, &capability) < 0)
+            Fail("VIDIOC_QUERYCAP");
         const auto caps = (capability.capabilities & V4L2_CAP_DEVICE_CAPS)
             ? capability.device_caps
             : capability.capabilities;
@@ -190,16 +195,16 @@ private:
         format.fmt.pix.height = config_.height;
         format.fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;
         format.fmt.pix.field = V4L2_FIELD_ANY;
-        if (call_ioctl(fd_, VIDIOC_S_FMT, &format) < 0)
-            fail("VIDIOC_S_FMT quad MJPEG");
+        if (CallIoctl(fd_, VIDIOC_S_FMT, &format) < 0)
+            Fail("VIDIOC_S_FMT quad MJPEG");
         if (format.fmt.pix.width != config_.width || format.fmt.pix.height != config_.height ||
             format.fmt.pix.pixelformat != V4L2_PIX_FMT_MJPEG)
             throw std::runtime_error("quad device did not accept requested MJPEG geometry");
         v4l2_streamparm parameters{};
         parameters.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         parameters.parm.capture.timeperframe = {1, config_.fps};
-        if (call_ioctl(fd_, VIDIOC_S_PARM, &parameters) < 0)
-            fail("VIDIOC_S_PARM quad FPS");
+        if (CallIoctl(fd_, VIDIOC_S_PARM, &parameters) < 0)
+            Fail("VIDIOC_S_PARM quad FPS");
         const auto period = parameters.parm.capture.timeperframe;
         if (period.numerator == 0 ||
             static_cast<std::uint64_t>(period.numerator) * config_.fps != period.denominator)
@@ -209,8 +214,8 @@ private:
         request.count = config_.queue_depth;
         request.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         request.memory = V4L2_MEMORY_MMAP;
-        if (call_ioctl(fd_, VIDIOC_REQBUFS, &request) < 0)
-            fail("VIDIOC_REQBUFS");
+        if (CallIoctl(fd_, VIDIOC_REQBUFS, &request) < 0)
+            Fail("VIDIOC_REQBUFS");
         if (request.count < 2 || request.count > 32)
             throw std::runtime_error("invalid V4L2 ring size");
         buffers_.resize(request.count);
@@ -220,29 +225,30 @@ private:
             buffer.type = request.type;
             buffer.memory = request.memory;
             buffer.index = i;
-            if (call_ioctl(fd_, VIDIOC_QUERYBUF, &buffer) < 0)
-                fail("VIDIOC_QUERYBUF");
+            if (CallIoctl(fd_, VIDIOC_QUERYBUF, &buffer) < 0)
+                Fail("VIDIOC_QUERYBUF");
             if (buffer.length == 0)
                 throw std::runtime_error("empty V4L2 mapping");
             buffers_[i].size = buffer.length;
             buffers_[i].address = mmap(
                 nullptr, buffer.length, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, buffer.m.offset);
             if (buffers_[i].address == MAP_FAILED)
-                fail("mmap quad camera");
-            if (call_ioctl(fd_, VIDIOC_QBUF, &buffer) < 0)
-                fail("initial VIDIOC_QBUF");
+                Fail("mmap quad camera");
+            if (CallIoctl(fd_, VIDIOC_QBUF, &buffer) < 0)
+                Fail("initial VIDIOC_QBUF");
         }
         auto type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-        if (call_ioctl(fd_, VIDIOC_STREAMON, &type) < 0)
-            fail("VIDIOC_STREAMON");
+        if (CallIoctl(fd_, VIDIOC_STREAMON, &type) < 0)
+            Fail("VIDIOC_STREAMON");
         streaming_ = true;
     }
-    void close() noexcept
+
+    void Close() noexcept
     {
         if (streaming_)
         {
             auto type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-            call_ioctl(fd_, VIDIOC_STREAMOFF, &type);
+            CallIoctl(fd_, VIDIOC_STREAMOFF, &type);
         }
         for (const auto& mapping : buffers_)
             if (mapping.address != MAP_FAILED)
@@ -252,6 +258,7 @@ private:
         fd_ = -1;
         streaming_ = false;
     }
+
     int fd_ = -1;
     bool streaming_ = false;
     std::vector<Mapping> buffers_;
@@ -261,13 +268,13 @@ private:
 V4l2Lease::~V4l2Lease()
 {
     if (capture)
-        capture->release(index);
+        capture->Release(index);
 }
-} // namespace
+}  // namespace
 
-std::shared_ptr<QuadCapture> make_v4l2_quad_capture(
+std::shared_ptr<QuadCapture> MakeV4l2QuadCapture(
     QuadCameraConfig config, const std::array<QuadView, 4>& views)
 {
     return std::make_shared<V4l2Capture>(std::move(config), views);
 }
-} // namespace camera_sdk::detail
+}  // namespace camera_sdk::detail

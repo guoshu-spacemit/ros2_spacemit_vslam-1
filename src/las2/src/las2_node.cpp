@@ -16,7 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
-#include <filesystem> // NOLINT(build/c++17): This target requires C++17.
+#include <filesystem>  // NOLINT(build/c++17): This target requires C++17.
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -52,7 +52,7 @@ using OutputFrame = common::msg::DmaDepthFrameDesc;
 constexpr std::uint32_t kDepthEncodingFloat32Meters = 1;
 constexpr std::uint32_t kRgbEncodingRgb8 = 1;
 
-std::vector<std::string> split_affinity_groups(const std::string& value)
+std::vector<std::string> SplitAffinityGroups(const std::string& value)
 {
     std::vector<std::string> groups;
     if (value.find('/') == std::string::npos)
@@ -114,10 +114,12 @@ public:
     ImportedBuffer() = default;
     ImportedBuffer(const ImportedBuffer&) = delete;
     ImportedBuffer& operator=(const ImportedBuffer&) = delete;
+
     ImportedBuffer(ImportedBuffer&& other) noexcept
         : handle_(std::exchange(other.handle_, 0)), dma_fd_(std::exchange(other.dma_fd_, -1))
     {
     }
+
     ImportedBuffer& operator=(ImportedBuffer&& other) noexcept
     {
         if (this != &other)
@@ -130,9 +132,9 @@ public:
         return *this;
     }
 
-    int dma_fd() const { return dma_fd_; }
+    int DmaFd() const { return dma_fd_; }
 
-    void release_checked()
+    void ReleaseChecked()
     {
         const auto handle = std::exchange(handle_, 0);
         dma_fd_ = -1;
@@ -163,6 +165,7 @@ struct OutputAllocation
 {
     UL depth{0}, rgb{0};
     bool depth_exported{false}, rgb_exported{false}, committed{false};
+
     ~OutputAllocation()
     {
         if (!committed)
@@ -186,6 +189,18 @@ public:
         : rclcpp::Node("las2", options)
     {
         input_topic_ = declare_parameter<std::string>("input_topic", "/camera/full/frame_desc");
+        // Camera IO owns the eye assignment. The SDK samples both ROIs from the
+        // original packed DMA frame, so its offsets must be set before warmup.
+        ExternalStereoInputConfig input_config;
+        const int first_x = input_config.crop_x;
+        const int second_x = first_x + input_config.eye_width;
+        const int left_x = declare_parameter<int>("left_crop_x", second_x);
+        const int right_x = declare_parameter<int>("right_crop_x", first_x);
+        if (std::min(left_x, right_x) != first_x || std::max(left_x, right_x) != second_x)
+            throw std::invalid_argument("LAS2 requires distinct eye offsets at x=160 and x=2080");
+        input_config.swap_lr = left_x > right_x;
+        RCLCPP_INFO(get_logger(), "LAS2 source left_crop_x=%d right_crop_x=%d swap_lr=%d", left_x,
+            right_x, static_cast<int>(input_config.swap_lr));
         output_topic_ = declare_parameter<std::string>("output_topic", "/las2/depth_desc");
         ready_topic_ = declare_parameter<std::string>("ready_topic", "/las2/ready");
         preview_topic_ =
@@ -274,7 +289,7 @@ public:
         {
             throw std::runtime_error("invalid LAS2 dispatcher parameters");
         }
-        affinity_groups_ = split_affinity_groups(core_affinity_);
+        affinity_groups_ = SplitAffinityGroups(core_affinity_);
         if (static_cast<int>(affinity_groups_.size()) != core_count_)
         {
             throw std::runtime_error("core_affinity must contain one group per LAS2 instance");
@@ -300,7 +315,7 @@ public:
         {
             auto stereo = std::make_unique<las2::ExternalStereo>();
             if (!stereo->initialize(calibration_file_.c_str(), 1, threads_per_instance_,
-                    affinity.c_str(), model_path_.c_str()))
+                    affinity.c_str(), model_path_.c_str(), input_config))
             {
                 throw std::runtime_error(
                     std::string("LAS2 initialize failed: ") + stereo->last_error());
@@ -320,7 +335,7 @@ public:
         {
             throw std::runtime_error("preview_depth_roi_size exceeds LAS2 depth geometry");
         }
-        create_output_pool(output_pool_depth);
+        CreateOutputPool(output_pool_depth);
         if (publish_preview_ && preview_center_depth_overlay_)
         {
             center_hud_ = std::make_unique<Nv12CenterHud>(
@@ -376,18 +391,18 @@ public:
                 offline_complete_pub_ =
                     create_publisher<std_msgs::msg::String>(offline_complete_topic_, ack_qos);
             offline_ack_sub_ = create_subscription<std_msgs::msg::String>(offline_ack_topic_,
-                ack_qos, std::bind(&RobotLas2Node::offline_ack, this, std::placeholders::_1),
+                ack_qos, std::bind(&RobotLas2Node::AcknowledgeOffline, this, std::placeholders::_1),
                 ack_options);
             worker_completed_.resize(static_cast<std::size_t>(core_count_), 0);
         }
         input_sub_ = create_subscription<InputFrame>(input_topic_,
             offline_lossless_ ? data_qos : rclcpp::SensorDataQoS(),
-            std::bind(&RobotLas2Node::input_callback, this, std::placeholders::_1), input_options);
+            std::bind(&RobotLas2Node::InputCallback, this, std::placeholders::_1), input_options);
         if (pose_gate_)
         {
             pose_sub_ = create_subscription<nav_msgs::msg::Odometry>(pose_gate_topic_,
                 rclcpp::SensorDataQoS().keep_last(64),
-                std::bind(&RobotLas2Node::pose_callback, this, std::placeholders::_1));
+                std::bind(&RobotLas2Node::PoseCallback, this, std::placeholders::_1));
             RCLCPP_INFO(get_logger(), "LAS2 pose gate: topic=%s retained_images=%d latest-only",
                 pose_gate_topic_.c_str(), pose_gate_image_depth);
         }
@@ -396,7 +411,7 @@ public:
         workers_.reserve(static_cast<std::size_t>(core_count_));
         for (int index = 0; index < core_count_; ++index)
         {
-            workers_.emplace_back(&RobotLas2Node::worker_loop, this, index);
+            workers_.emplace_back(&RobotLas2Node::WorkerLoop, this, index);
         }
         if (!ready_topic_.empty())
         {
@@ -429,10 +444,13 @@ public:
 
     ~RobotLas2Node() override
     {
-        stop_workers();
-        write_offline_summary();
-        // Release all OpenCL references before returning quarantined buffers.
+        StopWorkers();
+        WriteOfflineSummary();
+        // Both the HUD and each stereo instance cache OpenCL imports of preview
+        // DMA-BUFs. Release them before returning buffers or destroying the pool.
+        // Teardown runs on the owning thread to avoid concurrent runtime unloads.
         center_hud_.reset();
+        stereos_.clear();
         {
             std::lock_guard<std::mutex> lock(output_mutex_);
             while (!output_handles_.empty())
@@ -471,8 +489,6 @@ public:
             (void)VB_DestroyPool(preview_output_pool_);
             preview_output_pool_ = 0;
         }
-        shutdown_stereos();
-        stereos_.clear();
         if (vb_initialized_)
         {
             (void)VB_Exit();
@@ -486,7 +502,7 @@ public:
     }
 
 private:
-    void fail_offline(const std::string& reason) noexcept
+    void FailOffline(const std::string& reason) noexcept
     {
         if (!offline_lossless_ || offline_failed_.exchange(true))
             return;
@@ -507,7 +523,7 @@ private:
         }
     }
 
-    void offline_ack(std_msgs::msg::String::ConstSharedPtr message)
+    void AcknowledgeOffline(std_msgs::msg::String::ConstSharedPtr message)
     {
         if (offline_failed_.load() || stopping_.load())
             return;
@@ -515,11 +531,11 @@ private:
         {
             if (message->data.rfind("error:", 0) == 0)
                 throw std::runtime_error("consumer " + message->data);
-            const auto key = parse_offline_ack(message->data);
+            const auto key = ParseOfflineAck(message->data);
             OutputHandles handles;
             {
                 std::lock_guard<std::mutex> lock(queue_mutex_);
-                handles = offline_queue_->acknowledge(key);
+                handles = offline_queue_->Acknowledge(key);
                 ++offline_exports_releasing_;
             }
             const auto depth_result = VB_Unexport(handles.depth);
@@ -531,20 +547,20 @@ private:
                 --offline_exports_releasing_;
             }
             queue_cv_.notify_all();
-            maybe_complete_offline();
+            MaybeCompleteOffline();
         }
         catch (const std::exception& error)
         {
-            fail_offline(error.what());
+            FailOffline(error.what());
         }
     }
 
-    void maybe_complete_offline()
+    void MaybeCompleteOffline()
     {
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
             if (offline_failed_.load() || stopping_.load() || offline_complete_sent_ ||
-                !offline_queue_->complete(offline_expected_frames_, offline_exports_releasing_))
+                !offline_queue_->Complete(offline_expected_frames_, offline_exports_releasing_))
                 return;
             offline_complete_sent_ = true;
         }
@@ -556,32 +572,32 @@ private:
             offline_expected_frames_);
     }
 
-    OfflineKey offline_key(const InputFrame& frame) const
+    OfflineKey MakeOfflineKey(const InputFrame& frame) const
     {
         if (frame.header.stamp.sec < 0 || frame.header.stamp.nanosec >= 1000000000U ||
             frame.frame_index > static_cast<std::uint32_t>(std::numeric_limits<int>::max()))
             throw std::runtime_error("offline image identity outside SDK source range");
-        const auto stamp = stamp_ns(frame.header.stamp);
+        const auto stamp = StampNs(frame.header.stamp);
         if (stamp <= 0)
             throw std::runtime_error("offline image timestamp must be positive");
         return {frame.frame_index, stamp};
     }
 
-    void retain_offline_input(const InputFrame& frame)
+    void RetainOfflineInput(const InputFrame& frame)
     {
-        const auto key = offline_key(frame);
+        const auto key = MakeOfflineKey(frame);
         std::unique_lock<std::mutex> lock(queue_mutex_);
-        offline_queue_->validate_next(key);
+        offline_queue_->ValidateNext(key);
         if (offline_expected_frames_ > 0 &&
-            offline_queue_->stats().accepted >= offline_expected_frames_)
+            offline_queue_->GetStats().accepted >= offline_expected_frames_)
             throw std::runtime_error("received more offline targets than offline_expected_frames");
         const auto deadline = OfflineQueue::Clock::now() + offline_timeout_;
-        while (!offline_queue_->has_credit())
+        while (!offline_queue_->HasCredit())
         {
             if (stopping_.load() || offline_failed_.load())
                 throw std::runtime_error("offline input interrupted");
             if (queue_cv_.wait_until(lock, deadline) == std::cv_status::timeout &&
-                !offline_queue_->has_credit())
+                !offline_queue_->HasCredit())
                 throw std::runtime_error("timeout waiting for local fusion-ACK window credit");
         }
         if (stopping_.load() || offline_failed_.load())
@@ -591,12 +607,12 @@ private:
         auto item = std::make_shared<WorkItem>();
         item->descriptor = frame;
         item->input = ImportedBuffer(frame.token);
-        offline_queue_->admit(key, std::move(item));
+        offline_queue_->Admit(key, std::move(item));
         lock.unlock();
         queue_cv_.notify_one();
     }
 
-    void offline_worker_loop(int worker_index)
+    void OfflineWorkerLoop(int worker_index)
     {
         try
         {
@@ -605,9 +621,10 @@ private:
                 std::shared_ptr<WorkItem> item;
                 {
                     std::unique_lock<std::mutex> lock(queue_mutex_);
-                    while (!stopping_.load() && !offline_failed_.load() && !offline_queue_->ready())
+                    while (
+                        !stopping_.load() && !offline_failed_.load() && !offline_queue_->IsReady())
                     {
-                        const auto oldest = offline_queue_->oldest_admission();
+                        const auto oldest = offline_queue_->OldestAdmission();
                         if (oldest)
                         {
                             const auto deadline = *oldest + offline_timeout_;
@@ -621,31 +638,31 @@ private:
                     }
                     if (stopping_.load() || offline_failed_.load())
                         return;
-                    item = std::move(offline_queue_->take()->item);
+                    item = std::move(offline_queue_->Take()->item);
                 }
-                const auto key = offline_key(item->descriptor);
-                process_item(*item, worker_index);
-                item->input.release_checked();
+                const auto key = MakeOfflineKey(item->descriptor);
+                ProcessItem(*item, worker_index);
+                item->input.ReleaseChecked();
                 item.reset();
                 {
                     std::lock_guard<std::mutex> lock(queue_mutex_);
-                    offline_queue_->released_input(key);
+                    offline_queue_->ReleasedInput(key);
                     ++worker_completed_.at(static_cast<std::size_t>(worker_index));
                 }
-                maybe_complete_offline();
+                MaybeCompleteOffline();
             }
         }
         catch (const std::exception& error)
         {
-            fail_offline(error.what());
+            FailOffline(error.what());
         }
         catch (...)
         {
-            fail_offline("unknown inference worker failure");
+            FailOffline("unknown inference worker failure");
         }
     }
 
-    UL output_buffer(UL pool)
+    UL OutputBuffer(UL pool)
     {
         if (!offline_lossless_)
             return VB_GetBuffer(pool, 0);
@@ -661,7 +678,7 @@ private:
         throw std::runtime_error("offline output allocation interrupted");
     }
 
-    void write_offline_summary() noexcept
+    void WriteOfflineSummary() noexcept
     {
         if (!offline_queue_ || offline_summary_file_.empty())
             return;
@@ -680,7 +697,8 @@ private:
                     << ",\"failed\":" << (offline_failed_.load() ? "true" : "false")
                     << ",\"accepted\":" << stats.accepted << ",\"dispatched\":" << stats.dispatched
                     << ",\"published\":" << stats.published
-                    << ",\"acknowledged\":" << stats.acknowledged << ",\"pending\":" << stats.pending
+                    << ",\"acknowledged\":" << stats.acknowledged
+                    << ",\"pending\":" << stats.pending
                     << ",\"active\":" << stats.active << ",\"waiting_ack\":" << stats.waiting_ack
                     << ",\"outstanding\":" << stats.outstanding
                     << ",\"inputs_in_use\":" << stats.inputs_in_use
@@ -702,27 +720,7 @@ private:
         }
     }
 
-    void shutdown_stereos() noexcept
-    {
-        std::vector<std::thread> shutdown_threads;
-        shutdown_threads.reserve(stereos_.size());
-        for (auto& stereo : stereos_)
-        {
-            shutdown_threads.emplace_back(
-                [stereo_ptr = stereo.get()]
-                {
-                    if (stereo_ptr != nullptr)
-                        stereo_ptr->shutdown();
-                });
-        }
-        for (auto& thread : shutdown_threads)
-        {
-            if (thread.joinable())
-                thread.join();
-        }
-    }
-
-    void create_output_pool(int depth)
+    void CreateOutputPool(int depth)
     {
         VbPoolCfg config{};
         config.u32BufSize = static_cast<U32>(static_cast<std::size_t>(depth_camera_.width) *
@@ -753,9 +751,9 @@ private:
                 throw std::runtime_error("LAS2 preview NV12 dimensions must be even");
             }
             /* Keep two allocation slots outside the exported descriptor
-             * window.  A renderer may still own the oldest imported frame
-             * when its export is retired; without this slack an otherwise
-             * healthy asynchronous consumer causes a periodic pool miss. */
+            * window.  A renderer may still own the oldest imported frame
+            * when its export is retired; without this slack an otherwise
+            * healthy asynchronous consumer causes a periodic pool miss. */
             config.u32BufCnt = static_cast<U32>(depth + 2);
             config.u32BufSize = static_cast<U32>(
                 static_cast<std::size_t>(preview_width_) * preview_height_ * 3U / 2U);
@@ -767,13 +765,13 @@ private:
         }
     }
 
-    static std::int64_t stamp_ns(const builtin_interfaces::msg::Time& stamp)
+    static std::int64_t StampNs(const builtin_interfaces::msg::Time& stamp)
     {
         return static_cast<std::int64_t>(stamp.sec) * 1000000000LL +
             static_cast<std::int64_t>(stamp.nanosec);
     }
 
-    void pose_callback(const nav_msgs::msg::Odometry::ConstSharedPtr& message)
+    void PoseCallback(const nav_msgs::msg::Odometry::ConstSharedPtr& message)
     {
         if (!message)
         {
@@ -800,12 +798,12 @@ private:
             {
                 return;
             }
-            pose_gate_->push_pose(stamp_ns(message->header.stamp));
+            pose_gate_->PushPose(StampNs(message->header.stamp));
         }
         queue_cv_.notify_one();
     }
 
-    void input_callback(const InputFrame::ConstSharedPtr& message)
+    void InputCallback(const InputFrame::ConstSharedPtr& message)
     {
         if (!message || message->pixel_format != MPP_PIXEL_FORMAT_NV12 || message->width == 0 ||
             message->height == 0 || message->plane_num < 2 ||
@@ -813,7 +811,7 @@ private:
         {
             if (offline_lossless_)
             {
-                fail_offline("invalid full-frame NV12 descriptor");
+                FailOffline("invalid full-frame NV12 descriptor");
                 return;
             }
             RCLCPP_WARN_THROTTLE(
@@ -824,7 +822,7 @@ private:
         {
             if (offline_lossless_)
             {
-                retain_offline_input(*message);
+                RetainOfflineInput(*message);
                 return;
             }
             auto item = std::make_shared<WorkItem>();
@@ -835,8 +833,8 @@ private:
                 return;
             if (pose_gate_)
             {
-                pose_gate_->push_image(stamp_ns(message->header.stamp), std::move(item));
-                dropped_inputs_.store(pose_gate_->dropped_images());
+                pose_gate_->PushImage(StampNs(message->header.stamp), std::move(item));
+                dropped_inputs_.store(pose_gate_->DroppedImages());
             }
             else
             {
@@ -852,7 +850,7 @@ private:
         {
             if (offline_lossless_)
             {
-                fail_offline(error.what());
+                FailOffline(error.what());
                 return;
             }
             RCLCPP_WARN_THROTTLE(
@@ -862,11 +860,11 @@ private:
         queue_cv_.notify_one();
     }
 
-    void worker_loop(int worker_index)
+    void WorkerLoop(int worker_index)
     {
         if (offline_lossless_)
         {
-            offline_worker_loop(worker_index);
+            OfflineWorkerLoop(worker_index);
             return;
         }
         (void)worker_index;
@@ -879,19 +877,19 @@ private:
                     [&]
                     {
                         return stopping_.load() ||
-                            (pose_gate_ ? pose_gate_->ready() : !queue_.empty());
+                            (pose_gate_ ? pose_gate_->IsReady() : !queue_.empty());
                     });
                 if (stopping_.load())
                     return;
                 if (pose_gate_)
                 {
-                    auto selected = pose_gate_->take_latest();
+                    auto selected = pose_gate_->TakeLatest();
                     if (!selected)
                     {
                         continue;
                     }
                     item = std::move(*selected);
-                    dropped_inputs_.store(pose_gate_->dropped_images());
+                    dropped_inputs_.store(pose_gate_->DroppedImages());
                 }
                 else
                 {
@@ -900,17 +898,17 @@ private:
                 }
             }
             RCLCPP_DEBUG(get_logger(), "LAS2 dispatch frame=%u stamp=%" PRId64 " pose_gated=%d",
-                item->descriptor.frame_index, stamp_ns(item->descriptor.header.stamp),
+                item->descriptor.frame_index, StampNs(item->descriptor.header.stamp),
                 pose_gate_ != nullptr);
-            process_item(*item, worker_index);
+            ProcessItem(*item, worker_index);
         }
     }
 
-    void process_item(const WorkItem& item, int worker_index)
+    void ProcessItem(const WorkItem& item, int worker_index)
     {
         const auto start = std::chrono::steady_clock::now();
         las2::Nv12DmaFrame input;
-        input.dma_fd = item.input.dma_fd();
+        input.dma_fd = item.input.DmaFd();
         input.width = static_cast<int>(item.descriptor.width);
         input.height = static_cast<int>(item.descriptor.height);
         input.y_stride = static_cast<int>(item.descriptor.plane_stride[0]);
@@ -958,7 +956,7 @@ private:
         {
             // Measure the actual metric depth, regardless of whether preview
             // colors represent depth or disparity.
-            center = sample_depth_roi(result.depth.data, result.depth.width, result.depth.height,
+            center = SampleDepthRoi(result.depth.data, result.depth.width, result.depth.height,
                 result.depth.stride, result.depth.width / 2, result.depth.height / 2,
                 preview_depth_roi_size_, preview_depth_roi_min_valid_fraction_);
         }
@@ -973,32 +971,32 @@ private:
         }
         if (publish_preview_)
         {
-            publish_gpu_preview(item.descriptor, stereo, center);
+            PublishGpuPreview(item.descriptor, stereo, center);
         }
         const double elapsed_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
                 .count();
         RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 2000,
             "LAS2 frame=%u %.2fms queue=%zu dropped=%" PRIu64, item.descriptor.frame_index,
-            elapsed_ms, queue_size(), dropped_inputs_.load());
+            elapsed_ms, QueueSize(), dropped_inputs_.load());
     }
 
-    std::size_t queue_size() const
+    std::size_t QueueSize() const
     {
         std::lock_guard<std::mutex> lock(queue_mutex_);
-        return offline_queue_ ? offline_queue_->stats().pending
-                                : (pose_gate_ ? pose_gate_->size() : queue_.size());
+        return offline_queue_ ? offline_queue_->GetStats().pending
+                                : (pose_gate_ ? pose_gate_->Size() : queue_.size());
     }
 
     void PublishDepth(const InputFrame& input, const las2::Frame& result)
     {
         /* Revoke the oldest export before asking the finite output pool for
-         * another block.  Reclaiming only after VB_GetBuffer() would deadlock
-         * a pool whose block count equals output_export_limit_: the ninth
-         * frame cannot be allocated, so the post-publish reclaim is never
-         * reached.  Existing importers retain their own VB reference after
-         * unexport, while new consumers can only observe the bounded window.
-         */
+        * another block.  Reclaiming only after VB_GetBuffer() would deadlock
+        * a pool whose block count equals output_export_limit_: the ninth
+        * frame cannot be allocated, so the post-publish reclaim is never
+        * reached.  Existing importers retain their own VB reference after
+        * unexport, while new consumers can only observe the bounded window.
+        */
         if (!offline_lossless_)
         {
             std::lock_guard<std::mutex> lock(output_mutex_);
@@ -1017,14 +1015,14 @@ private:
         }
 
         OutputAllocation allocation;
-        const UL depth_buffer = allocation.depth = output_buffer(depth_output_pool_);
+        const UL depth_buffer = allocation.depth = OutputBuffer(depth_output_pool_);
         if (depth_buffer == 0)
         {
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                 "LAS2 depth output pool exhausted; dropping frame");
             return;
         }
-        const UL rgb_buffer = allocation.rgb = output_buffer(rgb_output_pool_);
+        const UL rgb_buffer = allocation.rgb = OutputBuffer(rgb_output_pool_);
         if (rgb_buffer == 0)
         {
             RCLCPP_WARN_THROTTLE(
@@ -1136,7 +1134,7 @@ private:
                 std::lock_guard<std::mutex> lock(queue_mutex_);
                 if (offline_failed_.load() || stopping_.load())
                     throw std::runtime_error("offline publication interrupted");
-                offline_queue_->published(offline_key(input), {depth_buffer, rgb_buffer});
+                offline_queue_->Published(MakeOfflineKey(input), {depth_buffer, rgb_buffer});
                 allocation.committed = true;
             }
             output_pub_->publish(std::move(message));
@@ -1146,7 +1144,7 @@ private:
         {
             std::lock_guard<std::mutex> lock(output_mutex_);
             /* Export tokens are transport credentials. VB_Unexport takes the
-             * local buffer handle that was passed to VB_Export. */
+            * local buffer handle that was passed to VB_Export. */
             output_handles_.push_back({depth_buffer, rgb_buffer});
             allocation.committed = true;
             output_pub_->publish(std::move(message));
@@ -1160,7 +1158,7 @@ private:
         }
     }
 
-    void publish_gpu_preview(
+    void PublishGpuPreview(
         const InputFrame& input, las2::ExternalStereo& stereo, const CenterDepthSample& center)
     {
         if (preview_hud_failed_.load())
@@ -1218,7 +1216,7 @@ private:
             // The SDK completes its GPU write before this GPU acquire. The
             // output belongs only to this preview pool; input pixels are intact.
             std::string error;
-            if (!center_hud_->render(preview_output_pool_, output, dma_fd, y_stride_bytes,
+            if (!center_hud_->Render(preview_output_pool_, output, dma_fd, y_stride_bytes,
                     uv_stride_bytes, total_size, center, error))
             {
                 preview_hud_failed_.store(true);
@@ -1289,7 +1287,7 @@ private:
         }
     }
 
-    void stop_workers()
+    void StopWorkers()
     {
         const bool already_stopping = stopping_.exchange(true);
         if (!already_stopping)
@@ -1304,12 +1302,12 @@ private:
         queue_.clear();
         if (pose_gate_)
         {
-            pose_gate_->clear();
+            pose_gate_->Clear();
         }
         if (offline_queue_)
         {
-            offline_final_stats_ = offline_queue_->stats();
-            for (const auto& handles : offline_queue_->clear())
+            offline_final_stats_ = offline_queue_->GetStats();
+            for (const auto& handles : offline_queue_->Clear())
             {
                 (void)VB_Unexport(handles.depth);
                 (void)VB_Unexport(handles.rgb);
@@ -1387,6 +1385,6 @@ private:
     std::atomic<std::uint64_t> dropped_inputs_{0};
 };
 
-} // namespace las2
+}  // namespace las2
 
 RCLCPP_COMPONENTS_REGISTER_NODE(las2::RobotLas2Node)

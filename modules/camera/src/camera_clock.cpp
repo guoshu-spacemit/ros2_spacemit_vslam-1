@@ -11,9 +11,9 @@ namespace
 
 constexpr std::int32_t kMaxExposureDurationUs = 1000000;
 
-} // namespace
+}  // namespace
 
-void CameraClock::reset()
+void CameraClock::Reset()
 {
     initialized_ = false;
     anchor_raw_us_ = 0;
@@ -21,7 +21,12 @@ void CameraClock::reset()
     epoch_offset_ns_ = 0;
 }
 
-bool CameraClock::preview(std::uint32_t exposure_start_raw_us, std::uint32_t exposure_end_raw_us,
+void CameraClock::reset()
+{
+    Reset();
+}
+
+bool CameraClock::Preview(std::uint32_t exposure_start_raw_us, std::uint32_t exposure_end_raw_us,
     std::int64_t ros_now_ns, FrameTimestamps* timestamps, std::string* error) const
 {
     if (timestamps == nullptr)
@@ -42,7 +47,7 @@ bool CameraClock::preview(std::uint32_t exposure_start_raw_us, std::uint32_t exp
     }
 
     const std::int32_t exposure_duration_us =
-        signed_delta(exposure_end_raw_us, exposure_start_raw_us);
+        SignedDelta(exposure_end_raw_us, exposure_start_raw_us);
     if (exposure_duration_us <= 0 || exposure_duration_us > kMaxExposureDurationUs)
     {
         if (error != nullptr)
@@ -61,7 +66,7 @@ bool CameraClock::preview(std::uint32_t exposure_start_raw_us, std::uint32_t exp
     }
     else
     {
-        const std::int32_t frame_delta_us = signed_delta(exposure_end_raw_us, anchor_raw_us_);
+        const std::int32_t frame_delta_us = SignedDelta(exposure_end_raw_us, anchor_raw_us_);
         if (frame_delta_us <= 0)
         {
             if (error != nullptr)
@@ -94,11 +99,17 @@ bool CameraClock::preview(std::uint32_t exposure_start_raw_us, std::uint32_t exp
     return true;
 }
 
-bool CameraClock::preview_recorded(std::uint32_t exposure_start_raw_us,
+bool CameraClock::preview(std::uint32_t exposure_start_raw_us, std::uint32_t exposure_end_raw_us,
+    std::int64_t ros_now_ns, FrameTimestamps* timestamps, std::string* error) const
+{
+    return Preview(exposure_start_raw_us, exposure_end_raw_us, ros_now_ns, timestamps, error);
+}
+
+bool CameraClock::PreviewRecorded(std::uint32_t exposure_start_raw_us,
     std::uint32_t exposure_end_raw_us, std::int64_t recorded_image_ns, ExposureReference reference,
     FrameTimestamps* timestamps, std::string* error) const
 {
-    const auto duration_us = signed_delta(exposure_end_raw_us, exposure_start_raw_us);
+    const auto duration_us = SignedDelta(exposure_end_raw_us, exposure_start_raw_us);
     if (duration_us <= 0 || duration_us > kMaxExposureDurationUs)
     {
         if (error != nullptr)
@@ -109,7 +120,7 @@ bool CameraClock::preview_recorded(std::uint32_t exposure_start_raw_us,
     }
     const auto duration_ns = static_cast<std::int64_t>(duration_us) * 1000LL;
     const auto end_offset_ns =
-        reference == ExposureReference::Midpoint ? duration_ns - duration_ns / 2 : duration_ns;
+        reference == ExposureReference::kMidpoint ? duration_ns - duration_ns / 2 : duration_ns;
     if (recorded_image_ns <= 0 ||
         recorded_image_ns > std::numeric_limits<std::int64_t>::max() - end_offset_ns)
     {
@@ -120,13 +131,13 @@ bool CameraClock::preview_recorded(std::uint32_t exposure_start_raw_us,
         return false;
     }
     FrameTimestamps candidate;
-    if (!preview(exposure_start_raw_us, exposure_end_raw_us, recorded_image_ns + end_offset_ns,
+    if (!Preview(exposure_start_raw_us, exposure_end_raw_us, recorded_image_ns + end_offset_ns,
             &candidate, error))
     {
         return false;
     }
-    const auto mapped_image_ns = reference == ExposureReference::Midpoint
-        ? candidate.exposure_midpoint_ns()
+    const auto mapped_image_ns = reference == ExposureReference::kMidpoint
+        ? candidate.GetExposureMidpointNs()
         : candidate.exposure_start_ns;
     if (mapped_image_ns != recorded_image_ns)
     {
@@ -148,7 +159,15 @@ bool CameraClock::preview_recorded(std::uint32_t exposure_start_raw_us,
     return true;
 }
 
-void CameraClock::commit(const FrameTimestamps& timestamps)
+bool CameraClock::preview_recorded(std::uint32_t exposure_start_raw_us,
+    std::uint32_t exposure_end_raw_us, std::int64_t recorded_image_ns, ExposureReference reference,
+    FrameTimestamps* timestamps, std::string* error) const
+{
+    return PreviewRecorded(exposure_start_raw_us, exposure_end_raw_us, recorded_image_ns, reference,
+        timestamps, error);
+}
+
+void CameraClock::Commit(const FrameTimestamps& timestamps)
 {
     anchor_raw_us_ = timestamps.exposure_end_raw_us;
     anchor_extended_us_ = timestamps.exposure_end_extended_us;
@@ -156,21 +175,39 @@ void CameraClock::commit(const FrameTimestamps& timestamps)
     initialized_ = true;
 }
 
-std::int64_t CameraClock::ros_time_ns(std::uint32_t raw_us) const
+void CameraClock::commit(const FrameTimestamps& timestamps)
+{
+    Commit(timestamps);
+}
+
+std::int64_t CameraClock::GetRosTimeNs(std::uint32_t raw_us) const
 {
     if (!initialized_)
     {
         return 0;
     }
-    const std::int64_t extended_us = anchor_extended_us_ + signed_delta(raw_us, anchor_raw_us_);
+    const std::int64_t extended_us = anchor_extended_us_ + SignedDelta(raw_us, anchor_raw_us_);
     return epoch_offset_ns_ + extended_us * 1000LL;
 }
 
-bool CameraClock::initialized() const { return initialized_; }
+std::int64_t CameraClock::ros_time_ns(std::uint32_t raw_us) const
+{
+    return GetRosTimeNs(raw_us);
+}
 
-std::int32_t CameraClock::signed_delta(std::uint32_t value, std::uint32_t reference)
+bool CameraClock::IsInitialized() const
+{
+    return initialized_;
+}
+
+bool CameraClock::initialized() const
+{
+    return IsInitialized();
+}
+
+std::int32_t CameraClock::SignedDelta(std::uint32_t value, std::uint32_t reference)
 {
     return static_cast<std::int32_t>(value - reference);
 }
 
-} // namespace camera_sdk
+}  // namespace camera_sdk

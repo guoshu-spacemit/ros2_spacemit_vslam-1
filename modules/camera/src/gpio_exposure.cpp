@@ -17,7 +17,7 @@ namespace camera_sdk
 {
 namespace
 {
-std::string describe_failure(const std::exception_ptr& failure)
+std::string DescribeFailure(const std::exception_ptr& failure)
 {
     try
     {
@@ -32,14 +32,20 @@ std::string describe_failure(const std::exception_ptr& failure)
         return "unknown GPIO reader error";
     }
 }
-} // namespace
+}  // namespace
 
-std::int64_t GpioExposure::monotonic_ns()
+std::int64_t GpioExposure::GetMonotonicNs()
 {
     timespec t{};
     clock_gettime(CLOCK_MONOTONIC, &t);
     return std::int64_t(t.tv_sec) * 1000000000LL + t.tv_nsec;
 }
+
+std::int64_t GpioExposure::monotonic_ns()
+{
+    return GetMonotonicNs();
+}
+
 GpioExposure::GpioExposure(
     const std::string& chip, unsigned line, bool active_low, ExposureMatcher::Config config)
     : config_(config), matcher_(config)
@@ -71,7 +77,7 @@ GpioExposure::GpioExposure(
     }
     try
     {
-        worker_ = std::thread(&GpioExposure::run, this);
+        worker_ = std::thread(&GpioExposure::Run, this);
     }
     catch (...)
     {
@@ -80,6 +86,7 @@ GpioExposure::GpioExposure(
         throw;
     }
 }
+
 GpioExposure::~GpioExposure()
 {
     std::uint64_t one = 1;
@@ -95,13 +102,15 @@ GpioExposure::~GpioExposure()
     close(line_fd_);
     close(stop_fd_);
 }
-void GpioExposure::invalidate(const std::string& reason)
+
+void GpioExposure::Invalidate(const std::string& reason)
 {
     pairs_.clear();
-    matcher_.reset(reason);
+    matcher_.Reset(reason);
     ++discontinuities_;
 }
-void GpioExposure::run() noexcept
+
+void GpioExposure::Run() noexcept
 {
     std::uint32_t seq = 0;
     std::int64_t rise = 0, last = 0;
@@ -147,7 +156,7 @@ void GpioExposure::run() noexcept
                 auto t = std::int64_t(e.timestamp_ns);
                 if (e.seqno != seq + 1 || t <= last)
                 {
-                    invalidate("gpio_sequence_gap");
+                    Invalidate("gpio_sequence_gap");
                     rise = 0;
                 }
                 seq = e.seqno;
@@ -155,14 +164,14 @@ void GpioExposure::run() noexcept
                 if (e.id == GPIO_V2_LINE_EVENT_RISING_EDGE)
                 {
                     if (rise)
-                        invalidate("gpio_missing_end");
+                        Invalidate("gpio_missing_end");
                     rise = t;
                 }
                 else if (e.id == GPIO_V2_LINE_EVENT_FALLING_EDGE)
                 {
                     if (!rise)
                     {
-                        invalidate("gpio_missing_start");
+                        Invalidate("gpio_missing_start");
                         continue;
                     }
                     pairs_.push_back({rise, t});
@@ -181,32 +190,57 @@ void GpioExposure::run() noexcept
         ++discontinuities_;
     }
 }
-std::optional<ExposureMatcher::Exposure> GpioExposure::match(ExposureMatcher::Exposure device)
+
+std::optional<ExposureMatcher::Exposure> GpioExposure::Match(ExposureMatcher::Exposure device)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (reader_failure_)
         return {};
-    return matcher_.match(device, {pairs_.begin(), pairs_.end()}, monotonic_ns());
+    return matcher_.Match(device, {pairs_.begin(), pairs_.end()}, GetMonotonicNs());
 }
-std::string GpioExposure::status() const
+
+std::optional<ExposureMatcher::Exposure> GpioExposure::match(ExposureMatcher::Exposure device)
+{
+    return Match(device);
+}
+
+std::string GpioExposure::GetStatus() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto discontinuities = " discontinuities=" + std::to_string(discontinuities_);
     if (reader_failure_)
-        return "gpio_reader_failed: " + describe_failure(reader_failure_) + discontinuities;
-    return matcher_.state() + discontinuities;
+        return "gpio_reader_failed: " + DescribeFailure(reader_failure_) + discontinuities;
+    return matcher_.GetState() + discontinuities;
 }
-std::optional<std::string> GpioExposure::failure() const
+
+std::string GpioExposure::status() const
+{
+    return GetStatus();
+}
+
+std::optional<std::string> GpioExposure::GetFailure() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!reader_failure_)
         return std::nullopt;
-    return describe_failure(reader_failure_);
+    return DescribeFailure(reader_failure_);
 }
-void GpioExposure::reset()
+
+std::optional<std::string> GpioExposure::failure() const
+{
+    return GetFailure();
+}
+
+void GpioExposure::Reset()
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!reader_failure_)
-        invalidate("resynchronizing");
+        Invalidate("resynchronizing");
 }
-} // namespace camera_sdk
+
+void GpioExposure::reset()
+{
+    Reset();
+}
+
+}  // namespace camera_sdk

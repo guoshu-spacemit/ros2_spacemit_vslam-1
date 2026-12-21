@@ -1,3 +1,4 @@
+# SpacemiT added the embedded metadata test and camera license installation.
 cmake_minimum_required(VERSION 3.22)
 project(spacemit_camera LANGUAGES CXX)
 
@@ -50,7 +51,7 @@ if(CAMERA_SDK_WITH_V4L2)
 endif()
 if(CAMERA_SDK_WITH_MPP)
   if(NOT MPP_LIBRARY)
-    find_library(_camera_mpp_library NAMES mpp PATHS
+    find_library(_camera_mpp_library NAMES spacemit_mpp mpp PATHS
       "${MPP_BUILD_DIR}/${CMAKE_INSTALL_LIBDIR}" "${MPP_BUILD_DIR}/lib"
       "${MPP_BUILD_DIR}/lib64" "${CMAKE_INSTALL_FULL_LIBDIR}"
       "${CMAKE_INSTALL_PREFIX}/lib" "${CMAKE_INSTALL_PREFIX}/lib64"
@@ -99,6 +100,13 @@ spacemit_camera_public_target(spacemit_camera_clock clock spacemit_camera_clock)
 target_link_libraries(spacemit_camera_clock PUBLIC Threads::Threads
   PRIVATE $<BUILD_INTERFACE:Boost::boost>)
 
+if(BUILD_TESTING)
+    enable_testing()
+    add_executable(embedded_metadata_test test/embedded_metadata_test.cpp)
+    target_link_libraries(embedded_metadata_test PRIVATE spacemit_camera::camera)
+    add_test(NAME embedded_metadata COMMAND embedded_metadata_test)
+endif()
+
 install(TARGETS spacemit_camera_core spacemit_camera_ahrs spacemit_camera_calibration
   spacemit_camera_clock EXPORT spacemit_cameraTargets
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -106,9 +114,9 @@ install(TARGETS spacemit_camera_core spacemit_camera_ahrs spacemit_camera_calibr
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(EXPORT spacemit_cameraTargets FILE spacemit_cameraTargets.cmake
   NAMESPACE spacemit_camera:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/spacemit_camera)
-configure_package_config_file(cmake/spacemit_cameraConfig.cmake.in
+configure_package_config_file(cmake/spacemit_camera_config.cmake.in
   "${CMAKE_CURRENT_BINARY_DIR}/spacemit_cameraConfig.cmake"
   INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/spacemit_camera)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/spacemit_cameraConfig.cmake"
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/spacemit_camera)
-install(FILES package.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/spacemit_camera)
+install(FILES package.xml LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/spacemit_camera)

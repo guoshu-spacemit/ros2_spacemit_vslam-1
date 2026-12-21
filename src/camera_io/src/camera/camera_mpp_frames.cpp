@@ -1,3 +1,6 @@
+/** @file camera_mpp_frames.cpp
+    *  @brief Synchronize IMU data with decoded frames and export DMA descriptors.
+    */
 #include "camera_mpp_publisher.h"
 
 #include <algorithm>
@@ -18,7 +21,7 @@ namespace camera_io
 namespace
 {
 
-VideoFrameInfo make_nv12_frame(UL pool, UL buffer, std::uint32_t width, std::uint32_t height,
+VideoFrameInfo MakeNv12Frame(UL pool, UL buffer, std::uint32_t width, std::uint32_t height,
     std::uint32_t frame_index, std::uint64_t pts)
 {
     VideoFrameInfo frame{};
@@ -61,7 +64,7 @@ VideoFrameInfo make_nv12_frame(UL pool, UL buffer, std::uint32_t width, std::uin
     return frame;
 }
 
-VideoFrameInfo normalize_decoded_nv12_frame(const VideoFrameInfo& decoded,
+VideoFrameInfo NormalizeDecodedNv12Frame(const VideoFrameInfo& decoded,
     std::uint32_t fallback_width, std::uint32_t fallback_height, std::uint32_t frame_index)
 {
     VideoFrameInfo frame = decoded;
@@ -124,9 +127,9 @@ VideoFrameInfo normalize_decoded_nv12_frame(const VideoFrameInfo& decoded,
     return frame;
 }
 
-} // namespace
+}  // namespace
 
-void CameraMppPublisher::initialize_imu()
+void CameraMppPublisher::InitializeImu()
 {
     if (config_.imu_enabled)
     {
@@ -170,7 +173,7 @@ void CameraMppPublisher::initialize_imu()
     }
 }
 
-bool CameraMppPublisher::write_imu(my_sensor_msgs::msg::Imu& message, bool fused)
+bool CameraMppPublisher::WriteImu(my_sensor_msgs::msg::Imu& message, bool fused)
 {
     const auto& ros_publisher = fused ? imu_fused_ros_pub_ : imu_raw_ros_pub_;
     if (ros_publisher)
@@ -181,24 +184,24 @@ bool CameraMppPublisher::write_imu(my_sensor_msgs::msg::Imu& message, bool fused
     return (fused ? imu_fused_pub_ : imu_raw_pub_)->writer_->write(&message);
 }
 
-bool CameraMppPublisher::raw_imu_enabled() const
+bool CameraMppPublisher::IsRawImuEnabled() const
 {
     return bool(imu_raw_pub_) || bool(imu_raw_ros_pub_);
 }
 
-bool CameraMppPublisher::fused_imu_enabled() const
+bool CameraMppPublisher::IsFusedImuEnabled() const
 {
     return bool(imu_fused_pub_) || bool(imu_fused_ros_pub_);
 }
 
-std::optional<std::int64_t> CameraMppPublisher::gpio_clock_offset()
+std::optional<std::int64_t> CameraMppPublisher::GpioClockOffset()
 {
     std::int64_t best_span = 100001, best_offset = 0;
     for (int i = 0; i < 5; ++i)
     {
-        const auto before = camera_sdk::GpioExposure::monotonic_ns();
+        const auto before = camera_sdk::GpioExposure::GetMonotonicNs();
         const auto ros = now().nanoseconds();
-        const auto after = camera_sdk::GpioExposure::monotonic_ns();
+        const auto after = camera_sdk::GpioExposure::GetMonotonicNs();
         if (after - before < best_span)
         {
             best_span = after - before;
@@ -210,7 +213,7 @@ std::optional<std::int64_t> CameraMppPublisher::gpio_clock_offset()
     return best_offset;
 }
 
-std::optional<rclcpp::Time> CameraMppPublisher::process_decoded(const VideoFrameInfo& decoded,
+std::optional<rclcpp::Time> CameraMppPublisher::ProcessDecoded(const VideoFrameInfo& decoded,
     std::uint32_t descriptor_index, std::optional<std::int64_t> recorded_image_stamp,
     bool publish_images, bool parse_metadata, bool publish_stereo)
 {
@@ -229,7 +232,7 @@ std::optional<rclcpp::Time> CameraMppPublisher::process_decoded(const VideoFrame
             decoded.stVFrame.u32PlaneStride[0], 1};
         std::string metadata_error;
         const bool metadata_ok =
-            camera_sdk::decode_embedded_metadata(luma, metadata, &metadata_error);
+            camera_sdk::DecodeEmbeddedMetadata(luma, metadata, &metadata_error);
         if (metadata_ok)
         {
             camera_sdk::CameraClock::FrameTimestamps timestamps;
@@ -237,19 +240,19 @@ std::optional<rclcpp::Time> CameraMppPublisher::process_decoded(const VideoFrame
             // not necessarily exposure START. Anchor IMU and images using
             // that same convention, including midpoint recordings.
             const auto reference = config_.timestamp_source == "embedded_exposure_midpoint"
-                ? camera_sdk::CameraClock::ExposureReference::Midpoint
-                : camera_sdk::CameraClock::ExposureReference::Start;
+                ? camera_sdk::CameraClock::ExposureReference::kMidpoint
+                : camera_sdk::CameraClock::ExposureReference::kStart;
             bool clock_ok;
             if (recorded_image_stamp)
             {
-                clock_ok = clock_.preview_recorded(metadata.exposure_start_raw_us,
+                clock_ok = clock_.PreviewRecorded(metadata.exposure_start_raw_us,
                     metadata.exposure_end_raw_us, *recorded_image_stamp, reference, &timestamps,
                     &metadata_error);
             }
             else
             {
                 clock_ok =
-                    clock_.preview(metadata.exposure_start_raw_us, metadata.exposure_end_raw_us,
+                    clock_.Preview(metadata.exposure_start_raw_us, metadata.exposure_end_raw_us,
                         image_stamp.nanoseconds(), &timestamps, &metadata_error);
             }
             if (!clock_ok)
@@ -260,8 +263,8 @@ std::optional<rclcpp::Time> CameraMppPublisher::process_decoded(const VideoFrame
                 }
                 if (gpio_sync_)
                 {
-                    gpio_sync_->reset();
-                    clock_.reset();
+                    gpio_sync_->Reset();
+                    clock_.Reset();
                     gpio_last_imu_raw_.reset();
                 }
                 ++metadata_timestamp_rejection_count_;
@@ -273,30 +276,30 @@ std::optional<rclcpp::Time> CameraMppPublisher::process_decoded(const VideoFrame
             }
             if (gpio_sync_)
             {
-                const auto offset = gpio_clock_offset();
+                const auto offset = GpioClockOffset();
                 if (!offset)
                     return std::nullopt;
                 if (std::llabs(*offset - gpio_ros_offset_ns_) > 5000000)
                 {
-                    gpio_sync_->reset();
+                    gpio_sync_->Reset();
                     gpio_ros_offset_ns_ = *offset;
                 }
                 const auto duration_us = static_cast<std::uint32_t>(
                     metadata.exposure_end_raw_us - metadata.exposure_start_raw_us);
                 const auto end_ns = timestamps.exposure_end_extended_us * 1000;
-                auto matched = gpio_sync_->match({end_ns - duration_us * 1000LL, end_ns});
-                const auto state = gpio_sync_->status();
+                auto matched = gpio_sync_->Match({end_ns - duration_us * 1000LL, end_ns});
+                const auto state = gpio_sync_->GetStatus();
                 if (state != gpio_sync_status_)
                 {
                     RCLCPP_INFO(get_logger(), "GPIO exposure sync: %s", state.c_str());
                     gpio_sync_status_ = state;
                 }
                 const bool startup_ready = !startup_alignment_ ||
-                    startup_alignment_->observe(duration_us, matched.has_value());
+                    startup_alignment_->Observe(duration_us, matched.has_value());
                 if (!matched || !startup_ready)
                 {
-                    clock_.commit(timestamps); // Unwrap metadata, but publish
-                                               // neither images nor IMU.
+                    clock_.Commit(timestamps);  // Unwrap metadata, but publish
+                                                // neither images nor IMU.
                     return std::nullopt;
                 }
                 timestamps.exposure_start_ns = matched->start_ns + gpio_ros_offset_ns_;
@@ -307,7 +310,7 @@ std::optional<rclcpp::Time> CameraMppPublisher::process_decoded(const VideoFrame
                 config_.timestamp_source == "embedded_exposure_midpoint")
             {
                 image_stamp = rclcpp::Time(config_.timestamp_source == "embedded_exposure_midpoint"
-                        ? timestamps.exposure_midpoint_ns()
+                        ? timestamps.GetExposureMidpointNs()
                         : timestamps.exposure_start_ns);
                 if (image_stamp.nanoseconds() <=
                     static_cast<std::int64_t>(last_image_timestamp_ns_))
@@ -324,8 +327,8 @@ std::optional<rclcpp::Time> CameraMppPublisher::process_decoded(const VideoFrame
             // samples. Commit and write the native-timestamp IMU block
             // before V2D or image publication so downstream video work
             // cannot delay its delivery.
-            clock_.commit(timestamps);
-            publish_imu(metadata);
+            clock_.Commit(timestamps);
+            PublishImu(metadata);
         }
         else
         {
@@ -358,33 +361,59 @@ std::optional<rclcpp::Time> CameraMppPublisher::process_decoded(const VideoFrame
     }
     last_image_timestamp_ns_ = image_timestamp_ns;
 
-    if (config_.full_only || !publish_stereo)
+    const bool full_only = config_.full_only || !publish_stereo;
+    std::optional<VideoFrameInfo> full;
+    if (config_.full_enabled && full_pub_)
     {
-        if (!config_.full_enabled || !full_pub_)
-            return image_stamp;
-        const auto full =
-            normalize_decoded_nv12_frame(decoded, static_cast<std::uint32_t>(config_.width),
+        const bool required = full_only || IsFileInput() || recorded_image_stamp.has_value();
+        if (required || full_pub_->get_subscription_count() != 0 ||
+            full_pub_->get_intra_process_subscription_count() != 0)
+        {
+            // Normalize the descriptor only. VB_Export pins the original VDEC pixels
+            // independently of the caller's VDEC_ReleaseFrame.
+            full = NormalizeDecodedNv12Frame(decoded, static_cast<std::uint32_t>(config_.width),
                 static_cast<std::uint32_t>(config_.height), descriptor_index);
+            RCLCPP_INFO_ONCE(get_logger(),
+                "full NV12 direct VDEC export: pool=%lu %ux%u stride=%u/%u size=%u/%u",
+                static_cast<unsigned long>(full->ulPoolId), full->stCommFrameInfo.u32Width,
+                full->stCommFrameInfo.u32Height, full->stVFrame.u32PlaneStride[0],
+                full->stVFrame.u32PlaneStride[1], full->stVFrame.u32PlaneSize[0],
+                full->stVFrame.u32PlaneSize[1]);
+        }
+        else
+        {
+            ++full_no_subscriber_;
+        }
+    }
+    if (full_only)
+    {
+        if (!full)
+            return image_stamp;
         U64 token = 0;
         if (VB_Export(decoded.ulBufferId, &token) != 0)
         {
             throw std::runtime_error("full VB_Export failed");
         }
+        bool recorded = false;
         try
         {
             exports_.push_back({0, 0, decoded.ulBufferId});
+            recorded = true;
+            PublishDescriptor(
+                *full_pub_, *full, token, image_stamp, config_.full.frame_id, descriptor_index);
+            ++full_published_;
         }
         catch (...)
         {
+            if (recorded)
+                exports_.pop_back();
             (void)VB_Unexport(decoded.ulBufferId);
             throw;
         }
         while (static_cast<int>(exports_.size()) > config_.max_exported_pairs)
         {
-            release_oldest_export();
+            ReleaseOldestExport();
         }
-        publish_descriptor(
-            *full_pub_, full, token, image_stamp, config_.full.frame_id, descriptor_index);
         return image_stamp;
     }
 
@@ -402,12 +431,11 @@ std::optional<rclcpp::Time> CameraMppPublisher::process_decoded(const VideoFrame
 
     try
     {
-        VideoFrameInfo first = make_nv12_frame(eye_pool_, first_buffer, config_.left.output_width,
+        VideoFrameInfo first = MakeNv12Frame(eye_pool_, first_buffer, config_.left.output_width,
             config_.left.output_height, descriptor_index, decoded.stVFrame.u64PTS);
-        VideoFrameInfo second =
-            make_nv12_frame(eye_pool_, second_buffer, config_.right.output_width,
-                config_.right.output_height, descriptor_index, decoded.stVFrame.u64PTS);
-        if (!crop_eyes(decoded, first, second))
+        VideoFrameInfo second = MakeNv12Frame(eye_pool_, second_buffer, config_.right.output_width,
+            config_.right.output_height, descriptor_index, decoded.stVFrame.u64PTS);
+        if (!CropEyes(decoded, first, second))
         {
             throw std::runtime_error("V2D stereo crop failed");
         }
@@ -416,25 +444,6 @@ std::optional<rclcpp::Time> CameraMppPublisher::process_decoded(const VideoFrame
 
         VideoFrameInfo& left = first;
         VideoFrameInfo& right = second;
-        // VDEC does not guarantee that every public frame-info field is
-        // populated on the source-change/recycled output path.  The
-        // exported full-frame descriptor must nevertheless carry a
-        // complete NV12 layout for consumers such as LAS2.  Rebuild the
-        // descriptor from the live VB block instead of forwarding the
-        // partially populated VDEC metadata.
-        VideoFrameInfo full = decoded;
-        if (config_.full_enabled)
-        {
-            full = normalize_decoded_nv12_frame(decoded, static_cast<std::uint32_t>(config_.width),
-                static_cast<std::uint32_t>(config_.height), descriptor_index);
-            RCLCPP_INFO_ONCE(get_logger(),
-                "full decoded NV12 layout: %ux%u stride=%u/%u "
-                "size=%u/%u total=%u",
-                full.stCommFrameInfo.u32Width, full.stCommFrameInfo.u32Height,
-                full.stVFrame.u32PlaneStride[0], full.stVFrame.u32PlaneStride[1],
-                full.stVFrame.u32PlaneSize[0], full.stVFrame.u32PlaneSize[1],
-                full.stVFrame.u32TotalSize);
-        }
         U64 left_token = 0;
         U64 right_token = 0;
         U64 full_token = 0;
@@ -447,7 +456,7 @@ std::optional<rclcpp::Time> CameraMppPublisher::process_decoded(const VideoFrame
             (void)VB_Unexport(left.ulBufferId);
             throw std::runtime_error("right VB_Export failed");
         }
-        if (config_.full_enabled && VB_Export(decoded.ulBufferId, &full_token) != 0)
+        if (full && VB_Export(decoded.ulBufferId, &full_token) != 0)
         {
             (void)VB_Unexport(left.ulBufferId);
             (void)VB_Unexport(right.ulBufferId);
@@ -456,18 +465,19 @@ std::optional<rclcpp::Time> CameraMppPublisher::process_decoded(const VideoFrame
         bool export_recorded = false;
         try
         {
-            exports_.push_back(
-                {left.ulBufferId, right.ulBufferId, config_.full_enabled ? decoded.ulBufferId : 0});
+            exports_.push_back({left.ulBufferId, right.ulBufferId, full ? decoded.ulBufferId : 0});
             export_recorded = true;
 
-            publish_descriptor(
+            PublishDescriptor(
                 *left_pub_, left, left_token, image_stamp, config_.left.frame_id, descriptor_index);
-            publish_descriptor(*right_pub_, right, right_token, image_stamp, config_.right.frame_id,
+            PublishDescriptor(*right_pub_, right, right_token, image_stamp, config_.right.frame_id,
                 descriptor_index);
-            if (config_.full_enabled && full_pub_)
+            ++stereo_published_;
+            if (full)
             {
-                publish_descriptor(*full_pub_, full, full_token, image_stamp, config_.full.frame_id,
+                PublishDescriptor(*full_pub_, *full, full_token, image_stamp, config_.full.frame_id,
                     descriptor_index);
+                ++full_published_;
             }
             if (left_info_pub_ && right_info_pub_)
             {
@@ -483,39 +493,13 @@ std::optional<rclcpp::Time> CameraMppPublisher::process_decoded(const VideoFrame
             // the pair is inserted.  If publishing/allocation fails,
             // revoke all exports immediately to avoid pinning VDEC/VB.
             if (export_recorded)
-            {
-                const auto pair = exports_.back();
                 exports_.pop_back();
-                if (pair.left_handle)
-                    (void)VB_Unexport(pair.left_handle);
-                if (pair.right_handle)
-                    (void)VB_Unexport(pair.right_handle);
-                if (pair.full_handle != 0)
-                {
-                    (void)VB_Unexport(pair.full_handle);
-                }
-            }
-            else
-            {
-                (void)VB_Unexport(left.ulBufferId);
-                (void)VB_Unexport(right.ulBufferId);
-                if (config_.full_enabled)
-                {
-                    (void)VB_Unexport(decoded.ulBufferId);
-                }
-            }
+            (void)VB_Unexport(left.ulBufferId);
+            (void)VB_Unexport(right.ulBufferId);
+            if (full)
+                (void)VB_Unexport(decoded.ulBufferId);
             throw;
         }
-    }
-    catch (const std::exception& error)
-    {
-        if (recorded_image_stamp)
-        {
-            (void)VB_ReleaseBuffer(first_buffer);
-            (void)VB_ReleaseBuffer(second_buffer);
-            throw;
-        }
-        RCLCPP_ERROR(get_logger(), "%s", error.what());
     }
     catch (...)
     {
@@ -528,12 +512,12 @@ std::optional<rclcpp::Time> CameraMppPublisher::process_decoded(const VideoFrame
     (void)VB_ReleaseBuffer(second_buffer);
     while (static_cast<int>(exports_.size()) > config_.max_exported_pairs)
     {
-        release_oldest_export();
+        ReleaseOldestExport();
     }
     return image_stamp;
 }
 
-void CameraMppPublisher::publish_descriptor(
+void CameraMppPublisher::PublishDescriptor(
     rclcpp::Publisher<mpp_msgs::msg::MppVideoFrameDesc>& publisher, const VideoFrameInfo& frame,
     U64 token, const rclcpp::Time& stamp, const std::string& frame_id,
     std::uint32_t descriptor_index)
@@ -565,15 +549,15 @@ void CameraMppPublisher::publish_descriptor(
     publisher.publish(std::move(message));
 }
 
-void CameraMppPublisher::publish_imu(const camera_sdk::EmbeddedMetadata& metadata)
+void CameraMppPublisher::PublishImu(const camera_sdk::EmbeddedMetadata& metadata)
 {
-    if (!config_.imu_enabled || !raw_imu_enabled())
+    if (!config_.imu_enabled || !IsRawImuEnabled())
         return;
     imu_metadata_sample_count_ += metadata.imu_count;
     for (std::size_t i = 0; i < metadata.imu_count; ++i)
     {
         const auto& sample = metadata.imu[i];
-        if (!sample.valid || !clock_.initialized())
+        if (!sample.valid || !clock_.IsInitialized())
         {
             ++imu_invalid_sample_count_;
             continue;
@@ -591,7 +575,7 @@ void CameraMppPublisher::publish_imu(const camera_sdk::EmbeddedMetadata& metadat
                 continue;
             }
         }
-        const std::int64_t timestamp_ns = clock_.ros_time_ns(sample.timestamp_raw_us);
+        const std::int64_t timestamp_ns = clock_.GetRosTimeNs(sample.timestamp_raw_us);
         if (timestamp_ns <= 0 || static_cast<std::uint64_t>(timestamp_ns) <= last_imu_timestamp_ns_)
         {
             if (static_cast<std::uint64_t>(timestamp_ns) == last_imu_timestamp_ns_)
@@ -625,7 +609,7 @@ void CameraMppPublisher::publish_imu(const camera_sdk::EmbeddedMetadata& metadat
         message.linear_acceleration().y(sample.accel_m_s2[1]);
         message.linear_acceleration().z(sample.accel_m_s2[2]);
         message.linear_acceleration_covariance().fill(0.0);
-        const bool raw_written = write_imu(message, false);
+        const bool raw_written = WriteImu(message, false);
         if (!raw_written)
         {
             ++imu_raw_write_failures_;
@@ -637,11 +621,11 @@ void CameraMppPublisher::publish_imu(const camera_sdk::EmbeddedMetadata& metadat
             ++imu_raw_write_successes_;
         }
 
-        if (ahrs_ && fused_imu_enabled() &&
-            ahrs_->update(sample.gyro_rad_s[0], sample.gyro_rad_s[1], sample.gyro_rad_s[2],
+        if (ahrs_ && IsFusedImuEnabled() &&
+            ahrs_->Update(sample.gyro_rad_s[0], sample.gyro_rad_s[1], sample.gyro_rad_s[2],
                 sample.accel_m_s2[0], sample.accel_m_s2[1], sample.accel_m_s2[2], timestamp_ns))
         {
-            const auto& orientation = ahrs_->orientation();
+            const auto& orientation = ahrs_->GetOrientation();
             message.orientation().w(orientation.w);
             message.orientation().x(orientation.x);
             message.orientation().y(orientation.y);
@@ -650,7 +634,7 @@ void CameraMppPublisher::publish_imu(const camera_sdk::EmbeddedMetadata& metadat
             message.orientation_covariance()[0] = config_.orientation_variance;
             message.orientation_covariance()[4] = config_.orientation_variance;
             message.orientation_covariance()[8] = config_.orientation_variance;
-            if (!write_imu(message, true))
+            if (!WriteImu(message, true))
             {
                 ++imu_fused_write_failures_;
                 RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
@@ -660,4 +644,4 @@ void CameraMppPublisher::publish_imu(const camera_sdk::EmbeddedMetadata& metadat
     }
 }
 
-} // namespace camera_io
+}  // namespace camera_io

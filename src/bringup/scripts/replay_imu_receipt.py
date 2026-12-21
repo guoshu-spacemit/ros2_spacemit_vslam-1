@@ -8,6 +8,7 @@ from std_msgs.msg import String
 
 
 def main():
+    """Acknowledge IMU timestamps for a visual-only replay until ROS shuts down."""
     rclpy.init()
     node = rclpy.create_node("replay_imu_receipt_only")
     node.declare_parameter("imu_topic", "/replay/camera/imu/data_raw")
@@ -18,6 +19,7 @@ def main():
                    durability=DurabilityPolicy.TRANSIENT_LOCAL))
 
     def receive(message):
+        """Publish the receipt watermark for this IMU sample."""
         stamp = message.header.stamp
         publisher.publish(String(data=str(stamp.sec * 1000000000 + stamp.nanosec)))
 

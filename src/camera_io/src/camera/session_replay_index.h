@@ -1,5 +1,10 @@
+/**
+ * @file session_replay_index.h
+ * @brief Locate recorded images by frame identifier and timestamp.
+ */
 #ifndef SESSION_REPLAY_INDEX_H
 #define SESSION_REPLAY_INDEX_H
+
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
@@ -22,13 +27,14 @@ struct Frame
     bool adjusted;
     bool target{false};
 };
+
 struct Target
 {
     std::uint32_t id;
     std::int64_t stamp;
 };
 
-inline std::uint64_t number(const std::string& text)
+inline std::uint64_t Number(const std::string& text)
 {
     std::uint64_t value{};
     const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
@@ -36,15 +42,17 @@ inline std::uint64_t number(const std::string& text)
         throw std::runtime_error("invalid unsigned integer: " + text);
     return value;
 }
-inline Target target(const std::string& id, const std::string& stamp)
+
+inline Target ParseTarget(const std::string& id, const std::string& stamp)
 {
-    const auto i = number(id), t = number(stamp);
+    const auto i = Number(id), t = Number(stamp);
     if (i > std::numeric_limits<std::uint32_t>::max() || t == 0 ||
         t > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max() - 1000000000LL))
         throw std::runtime_error("frame ID or timestamp out of range");
     return {static_cast<std::uint32_t>(i), static_cast<std::int64_t>(t)};
 }
-inline std::vector<Target> read_targets(const std::string& path)
+
+inline std::vector<Target> ReadTargets(const std::string& path)
 {
     std::ifstream input(path);
     if (!input)
@@ -68,7 +76,7 @@ inline std::vector<Target> read_targets(const std::string& path)
         const auto first = line.find(','), second = line.find(',', first + 1);
         if (first == std::string::npos || second == std::string::npos)
             throw std::runtime_error("truncated VIO CSV row");
-        auto row = target(line.substr(0, first), line.substr(first + 1, second - first - 1));
+        auto row = ParseTarget(line.substr(0, first), line.substr(first + 1, second - first - 1));
         if (!result.empty() && (row.id <= result.back().id || row.stamp <= result.back().stamp))
             throw std::runtime_error("duplicate or unordered VIO target");
         result.push_back(row);
@@ -77,7 +85,8 @@ inline std::vector<Target> read_targets(const std::string& path)
         throw std::runtime_error("empty or unreadable VIO targets");
     return result;
 }
-inline std::vector<Frame> read_camera(const std::string& path)
+
+inline std::vector<Frame> ReadCamera(const std::string& path)
 {
     std::ifstream input(path);
     if (!input)
@@ -102,8 +111,8 @@ inline std::vector<Frame> read_camera(const std::string& path)
         std::string id, stamp, pts, bytes, status, extra;
         if (!(fields >> id >> stamp >> pts >> bytes >> status) || fields >> extra)
             throw std::runtime_error("invalid camera index row");
-        const auto key = target(id, stamp);
-        const auto size = number(bytes), source_pts = number(pts);
+        const auto key = ParseTarget(id, stamp);
+        const auto size = Number(bytes), source_pts = Number(pts);
         if (size < 4 || size > static_cast<std::uint64_t>(std::numeric_limits<int>::max()) ||
             (status != "ok" && status != "pts_adjusted"))
             throw std::runtime_error("invalid camera packet size/status");
@@ -118,7 +127,8 @@ inline std::vector<Frame> read_camera(const std::string& path)
         throw std::runtime_error("empty or unreadable camera index");
     return result;
 }
-inline bool associate(std::vector<Frame>& frames, const std::vector<Target>& targets)
+
+inline bool Associate(std::vector<Frame>& frames, const std::vector<Target>& targets)
 {
     std::size_t next = 0;
     for (auto& frame : frames)
@@ -133,13 +143,14 @@ inline bool associate(std::vector<Frame>& frames, const std::vector<Target>& tar
     }
     return next == targets.size();
 }
-inline Target parse_ack(const std::string& text)
+
+inline Target ParseAck(const std::string& text)
 {
     const auto comma = text.find(',');
     if (comma == std::string::npos)
         throw std::runtime_error("invalid replay acknowledgement");
-    return target(text.substr(0, comma), text.substr(comma + 1));
+    return ParseTarget(text.substr(0, comma), text.substr(comma + 1));
 }
-} // namespace camera_io::replay
+}  // namespace camera_io::replay
 
-#endif // SESSION_REPLAY_INDEX_H
+#endif  // SESSION_REPLAY_INDEX_H

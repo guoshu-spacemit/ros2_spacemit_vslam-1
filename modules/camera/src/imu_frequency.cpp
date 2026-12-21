@@ -59,4 +59,4 @@ double LoadImuFrequencyHz(const std::string& path, int camera_fps_override)
     return ResolveImuFrequencyHz(std::nullopt, samples_per_frame, camera_fps);
 }
 
-} // namespace camera_sdk
+}  // namespace camera_sdk

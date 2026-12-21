@@ -5,7 +5,7 @@
 namespace camera_sdk::detail
 {
 
-void remove_repeated_boundary_imu(EmbeddedMetadata& metadata, ImuBoundaryDeduplicationState& state)
+void RemoveRepeatedBoundaryImu(EmbeddedMetadata& metadata, ImuBoundaryDeduplicationState& state)
 {
     if (state.has_last_timestamp)
     {
@@ -40,4 +40,4 @@ void remove_repeated_boundary_imu(EmbeddedMetadata& metadata, ImuBoundaryDedupli
     }
 }
 
-} // namespace camera_sdk::detail
+}  // namespace camera_sdk::detail

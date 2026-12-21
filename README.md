@@ -1,72 +1,228 @@
-# spacemit-vslam
+# SpacemiT VSLAM
 
-在 SpacemiT K3 上运行的双目定位与三维建图应用。桌面窗口可显示相机画面、位姿轨迹、双目深度和 TSDF/ESDF 地图。
+本项目在 SpacemiT K3 上运行双目视觉惯性里程计、LAS2 深度、三维建图和 Go2 导航。
+通过 Robot SDK 获取应用与算法源码，在 K3 上编译。模型和场地数据单独准备。
 
-以下命令在 K3 板端执行。需要 Bianbu 4.0.1、ROS 2 Humble 和可提供嵌入式曝光时间戳与 IMU 数据的双目 UVC 相机。运行账号需要相机、MPP、DMA-BUF 和 GPU 的访问权限，桌面显示还需要已登录的 X11 或 Xwayland 会话。
+| 使用场景 | 需要准备 | 操作入口 |
+| --- | --- | --- |
+| 实时查看轨迹、深度和建图 | 双目相机、标定、LAS2 | 按下文第 1 至 4 节启动 |
+| 在当前视野内局部避障 | 另需机身安装外参、底盘 | [局部导航](src/navigation_bridge/navigation_workflow.md#6-只运行局部导航) |
+| 使用已有场地全局导航 | 视觉地图、PCT 层析图及配套参数、机身安装外参 | [Go2 实机启动](src/navigation_bridge/navigation_workflow.md#已有配套地图时快速启动-go2) |
+| 建立新场地地图 | 标定、场地采集数据、配准后的地面与障碍物点云 | [建图与地图生成](src/navigation_bridge/navigation_workflow.md#2-采集并保存视觉地图) |
+| 在电脑查看导航地图和视频 | 板端 EGL/GLES 驱动，WebRTC 另需网关 | [RTSP 和 WebRTC](src/rtsp_preview/README.md#叠加导航地图和双目深度) |
 
-## 1. 下载 Robot SDK
+学习特征地图依赖支持 `DeformConv` 的 ALIKED 推理运行库。
+使用此类地图前，请先确认能取得[配套运行库](src/navigation_bridge/README.md#配置-cosplace-和-aliked)。
+原生描述子地图、桌面建图和局部导航无需该运行库。
+
+## 1. 准备板端环境
+
+以下示例在 K3 的 Bash 终端执行，适用于 Bianbu 4.0 系列、ROS 2 Humble 和系统 OpenCV 4.10。
+使用带有对应软件源、MPP 和图形驱动的开发镜像。确保当前账号能访问 UVC 相机、MPP、DMA-BUF
+和 GPU。打开桌面窗口还需要 X11 或 Xwayland 会话。
+
+### 获取 Robot SDK
+
+在空目录初始化 [Robot SDK](https://github.com/spacemit-robotics/manifest)。
+使用以下命令只同步本项目及其依赖。已有完整且版本匹配的 SDK 时，可直接进行第 2 节。
 
 ```bash
 sudo apt update
-sudo apt install repo wget
-
-mkdir -p ~/spacemit_robot
-cd ~/spacemit_robot
-repo init -u https://github.com/spacemit-robotics/manifest.git -b main -m default.xml
-repo sync
+sudo apt install git repo
+mkdir -p "$HOME/spacemit_robot"
+cd "$HOME/spacemit_robot"
+repo init -u https://github.com/spacemit-robotics/manifest.git -b main -m default.xml --depth=1
+repo sync -c -j4 --no-tags build scripts target \
+    components/multimedia/mpp components/perception components/peripherals/imu \
+    components/slam/spacemit_vslam components/slam/spacemit_mapping \
+    middleware/ros2/peripherals middleware/ros2/slam/spacemit-vslam
 ```
 
-项目路径是 `middleware/ros2/slam/spacemit-vslam`。
+MPP 使用 manifest 指定的版本。当前 SDK 安装 `libspacemit_mpp.so.1`，
+应用也兼容使用 `libmpp.so.1` 的旧版 SDK。跨版本升级时请在干净的 SDK 工作区重新构建，
+避免混用不同版本的头文件、库和插件。
 
-## 2. 编译
+| SDK 相对路径 | 提供的功能 |
+| --- | --- |
+| `components/slam/spacemit_vslam` | 双目定位、地图读写和重定位源码 |
+| `components/slam/spacemit_mapping` | TSDF、ESDF 和渲染源码 |
+| `components/perception/stereo_matching` | LAS2 双目深度和 K3 推理运行库 |
+| `middleware/ros2/slam/spacemit-vslam` | 本项目，含相机、Go2 导航和 ROS 2 节点 |
+
+### 安装构建和运行依赖
+
+以下包名适用于已配置 Bianbu ROS 2 软件源的系统。若找不到 `ros-humble-ros-base`
+或 `ros-dev-tools`，先核对镜像和软件源。SDK 构建入口需要可用的 ROS 2 和 colcon。
 
 ```bash
-cd ~/spacemit_robot
+sudo apt install --no-install-recommends build-essential cmake pkg-config wget ca-certificates jq \
+    python3-build python3-dev python3-numpy python3-scipy python3-decorator python3-yaml \
+    pybind11-dev libboost-dev libeigen3-dev libyaml-cpp-dev libopencv-dev \
+    ocl-icd-opencl-dev libavformat-dev libavcodec-dev libavutil-dev \
+    libegl-dev libgles-dev libgbm-dev libdrm-dev libx11-dev \
+    ros-humble-ros-base ros-dev-tools ros-humble-visualization-msgs \
+    ros-humble-message-filters ros-humble-rmw-fastrtps-cpp
+source /opt/ros/humble/setup.bash
+command -v colcon
+cmake --version
+pkg-config --modversion opencv4
+python3 -c 'import rclpy, scipy, decorator, numpy, yaml'
+```
+
+## 2. 编译和安装
+
+以下命令用于板端原生构建，需 CMake 3.22 或更高版本。先用 `--check` 核对源码目录，
+再通过 SDK 的 `mm` 构建并安装。示例限制为两个并行任务，板端内存不足时可用 `-j1`。
+
+```bash
+cd "$HOME/spacemit_robot"
 source build/envsetup.sh
 cd middleware/ros2/slam/spacemit-vslam
-mm --with-deps
+python3 tools/build.py --check
+mm --with-deps -j2
 ```
 
-构建入口编译 Robot SDK 的 MPP、LAS2 外部输入后端及 IMU 依赖，以及本项目的 Camera 模块和 ROS 2 包。VSLAM 和 Mapping 随项目提供 K3 Linux RISC-V 64 位预编译库、头文件及 CMake 配置，构建时校验后安装。系统依赖见 [package.xml](package.xml)，首次构建按 SDK 提示安装缺少的依赖。产物安装到 SDK 根目录的 `output/staging`。
+构建会从源码生成定位和建图动态库，编译相机、深度后端、导航规划器及 ROS 2 节点，
+并将各组件安装到 SDK 的 `output/staging`。升级时请一起更新应用和两个算法仓库。
+遇到 `SDK header mismatch` 时，确认上表各目录来自同一版 SDK，再重新构建。
 
-板端运行需要 OpenCV 4.10（`libopencv_*.so.410`）、匹配的 MPP 库和插件，以及 OpenCL 和 EGL/GLES/DRM 环境。默认相机配置启用解码输入池，需要包含 `SYS_ConfigStreamDmaBufPool` 的 MPP。
-
-## 3. 下载深度模型
-
-使用运行应用的账号，将 LAS2 模型下载到 `~/.cache/models/vision`。
+每次打开新终端，请先加载运行环境。以下各节使用的 `app` 是应用源码目录。
 
 ```bash
-mkdir -p ~/.cache/models/vision
-cd ~/.cache/models/vision
-wget https://archive.spacemit.com/spacemit-ai/model_zoo/vision/stereo_depth/LAS2_M_288x384.fp16.onnx
+cd "$HOME/spacemit_robot"
+source build/envsetup.sh
+sros2_setup
+export MPP_PLUGIN_DIR="$PREFIX/lib"
+app="$PWD/middleware/ros2/slam/spacemit-vslam"
+cd "$app"
 ```
 
-## 4. 启动桌面应用
+首次构建后检查 ROS 2 包和 PCT 原生扩展。各包前缀应指向当前 SDK 的 `output/staging`。
 
-在板端桌面终端执行。
+```bash
+for package in camera_io vio las2 mapping navigation_bridge pct_global_planner \
+    scan_planner bringup rtsp_preview; do
+    ros2 pkg prefix "$package"
+done
+test -s "$PREFIX/lib/libspacemit_mpp.so.1" || test -s "$PREFIX/lib/libmpp.so.1"
+python3 -c 'import pct_global_planner._native'
+ros2 launch bringup navigation_launch.py --show-args
+```
+
+## 3. 准备 LAS2 深度模型
+
+运行前用启动应用的账号从 SpacemiT 模型库下载 ONNX 文件。模型独立于源码和编译产物。
+在本项目根目录（SDK 下的 `middleware/ros2/slam/spacemit-vslam`）执行
+[模型下载脚本](tools/download_navigation_models.sh)，按使用场景选择一条命令。
+
+```bash
+# 桌面建图、局部导航或原生描述子地图导航，只下载 LAS2
+bash tools/download_navigation_models.sh --las2-only
+
+# CosPlace + ALIKED 地图重定位和导航，下载全部三个模型
+bash tools/download_navigation_models.sh
+```
+
+脚本下载并校验 ONNX 文件。手动下载时按下表保存，路径相对于 `~/.cache/models/vision/`。
+LAS2 直接放在该目录下，CosPlace 和 ALIKED 分别放在各自的子目录。
+
+| 模型库下载 | 保存路径 | 用途 |
+| --- | --- | --- |
+| [LAS2](https://archive.spacemit.com/spacemit-ai/model_zoo/vision/stereo_depth/LAS2_M_288x384.fp16.onnx) | `LAS2_M_288x384.fp16.onnx` | 双目深度 |
+| [CosPlace](https://archive.spacemit.com/spacemit-ai/model_zoo/vision/cosplace/cosplace_resnet50_512.q.onnx) | `cosplace/cosplace_resnet50_512.q.onnx` | 场景检索 |
+| [ALIKED](https://archive.spacemit.com/spacemit-ai/model_zoo/vision/aliked/aliked-np_fp16.func.onnx) | `aliked/aliked-np_fp16.func.onnx` | 500 点局部特征 |
+
+使用学习特征地图时，还需在板端[生成 CosPlace 配置和 ALIKED 清单](src/navigation_bridge/README.md#配置-cosplace-和-aliked)。
+本项目的实时建图和导航共用同一份 LAS2。重定位只用 ALIKED 提取特征，无需额外的深度模型。
+模型放在其他位置时，启动桌面应用前将 `LAS2_MODEL_PATH` 设为模型文件的绝对路径。
+
+## 4. 启动并检查画面
+
+先核对[相机配置](src/camera_io/config/usb_stereo_4000x1200.json)和[标定文件](src/camera_io/config/0.yaml)。
+示例使用 `/dev/video9`，采集 4000×1200 双目 MJPEG，物理左目在右半幅，
+每目输出 640×400。桌面应用读取相机 JSON 中的帧率，随附配置为 60 FPS。
+设备或目序不同请先[配置相机](src/camera_io/README.md)。
+
+在已登录的板端桌面终端执行以下命令。每次新开终端都要先加载同一份 SDK 环境。
 
 ```bash
 cd ~/spacemit_robot
 source build/envsetup.sh
 sros2_setup
-ros2 run bringup run_vslam_desktop.sh
+export MPP_PLUGIN_DIR="$PREFIX/lib"
+ros2 run bringup run_mapping_desktop.sh
 ```
 
-桌面启动默认选用已安装的 [UVC 相机配置](src/camera_io/config/usb_stereo_4000x1200.json)和 [Kalibr 标定](src/camera_io/config/0.yaml)。该配置使用 `/dev/video9`，接收 4000×1200 的双目打包 MJPEG，每路输出 640×400。桌面脚本以 30 FPS 采集，可用 `camera_fps:=` 覆盖。
+应用打开后，先确认左右图像和深度画面连续更新。将相机朝向有纹理的场景，缓慢平移并转动。
+惯性初始化完成后，跟踪状态应进入 `VIO`，轨迹随移动更新，地图随视角变化逐步扩展。
+按 `Ctrl+C` 结束，等待程序退出后再重新打开相机。
 
-换相机时，复制示例 JSON 并修改 `camera.device`、采集尺寸和双目裁剪。在 JSON 的 `calibration.file` 中填写实机 Kalibr 文件，供相机节点生成 CameraInfo。相对路径以 JSON 所在目录解析。启动时将同一份双目标定传给 VIO 和 LAS2。如果 MPP 缺少解码输入池接口，将配置中的 `buffers.decoder_input_pool.enabled` 设为 `false`。
+使用自己的相机和标定时，将最后一条命令替换为以下命令。JSON 中的 `calibration.file`
+也要指向同一份双目标定。IMU 标定单独保存时，另传 `imu_calibration_file`。
 
 ```bash
-ros2 run bringup run_vslam_desktop.sh \
-    camera_config_file:=/path/to/camera.json \
-    calibration_file:=/path/to/calibration.yaml
+ros2 run bringup run_mapping_desktop.sh \
+    camera_config_file:="$HOME/camera.json" \
+    calibration_file:="$HOME/calibration.yaml"
 ```
 
-标定文件可同时包含双目和 IMU 参数。IMU 标定单独保存时，再传入 `imu_calibration_file`。启动后，在有纹理的场景中缓慢移动相机以完成惯性初始化。按 `Ctrl+C` 退出。
+### 定位默认配置
 
-## 录制和回放
+实时 VIO 使用 FAST 网格检测，每帧最多保留 384 个特征点。
+默认启用快速旋转保帧和独立双目接收回调组。图像队列深度为 1，双目同步队列深度为 2。
+IMU 尾部允许滞后 30 ms，惯性初始化和关键帧优化异步执行。
+两目均为等距鱼眼且未使用线特征时，按跟踪点去畸变。
+AP3P 和地标分批更新在满足算法条件时启用。
 
-先退出正在使用相机的程序。录制目录须为新目录。以下录制命令使用示例相机配置，使用其他相机时传入与桌面启动相同的配置和标定。
+默认关闭静止初始化、外部 IMU 位姿外推和视觉地图保存。
+使用 Go2 时，可在[导航入口](src/navigation_bridge/README.md#接入规划器)开启专用绑核。
+如需对照 GFTT，单次启动可使用以下命令。
+
+```bash
+SPACEMIT_VSLAM_DETECTOR=gftt SPACEMIT_VSLAM_MAX_FEATURES=192 \
+    ros2 run bringup run_mapping_desktop.sh
+```
+
+### 常用启动选项
+
+| 参数 | 作用 |
+| --- | --- |
+| `left_eye_side:=left` 或 `right` | 选择物理左目在打包图像中的位置，默认按相机 JSON 裁剪 |
+| `camera_fps:=30` | 设置采集帧率，请使用相机支持的值 |
+| `enable_stationary_initialization:=true` | 允许在相机静止时进行惯性初始化 |
+| `rotation_bridge_enabled:=false` | 关闭快速转动时的中间帧保留 |
+| `separate_stereo_ingress:=false` | 保留转动保帧，使用原双目接收回调组 |
+| `publish_features:=false` | 不发布特征点，依赖特征点的预览叠加也会停止 |
+| `desktop_fullscreen:=true` | 全屏显示桌面窗口 |
+
+无桌面时使用 `ros2 run bringup run_mapping_desktop.sh --backend-only`。
+已有后端时，可在同一板卡的桌面终端用 `--viewer-only` 打开窗口。
+两个终端使用相同账号和 `ROS_DOMAIN_ID`。
+用 `ros2 launch bringup vio_las2_mapping_launch.py --show-args` 查看全部启动参数。
+
+## 检查数据和排查问题
+
+在第二个已加载环境的终端中运行以下命令。每条命令用 `Ctrl+C` 停止观察。
+
+```bash
+ros2 topic echo /vio/tracking_mode
+ros2 topic hz /vio/pose/image
+ros2 topic hz /las2/depth_desc
+ros2 topic hz /esdf/render/frame_desc
+```
+
+| 现象 | 检查方法 |
+| --- | --- |
+| 找不到 `bringup` | 确认构建成功，在 SDK 根目录重新运行 `source build/envsetup.sh` 和 `sros2_setup`，用 `ros2 pkg prefix bringup` 核对安装位置 |
+| 编译找不到 `stereo_pipeline.h` 或 MPP 接口 | 确认 SDK 的 `components/perception/stereo_matching` 提供该头文件，MPP 提供 `SYS_ConfigStreamDmaBufPool`，再重新编译 |
+| 加载相机时找不到 `libspacemit_mpp.so.0` | 用 `ldd "$PREFIX/lib/libcamera_mpp_component.so"` 查看依赖。部分系统的 FFmpeg 还需要系统提供的 MPP 0 版运行库。请从系统软件源补齐对应依赖，切勿把 SDK 的 `.so.1` 链接成 `.so.0` |
+| 相机无画面 | 检查设备节点、权限、采集格式及其他程序是否占用相机。查看 `/camera/left/frame_desc` 和 `/camera/right/frame_desc` 的频率 |
+| 长时间停在 `VO - IMU INIT` 或 `LOST` | 检查 `/camera/imu/data_raw` 是否持续更新，核对标定和目序，在有纹理且照明稳定的区域缓慢移动 |
+| 深度异常或没有地图 | 先确认模型可读，核对左右目、内参和基线。再检查位姿和深度话题是否同时更新 |
+
+## 录制与回放
+
+退出其他采集程序。录制目录和回放输出目录都要使用新路径。以下示例使用默认相机和标定。
 
 ```bash
 ros2 launch bringup vio_record_launch.py \
@@ -74,36 +230,84 @@ ros2 launch bringup vio_record_launch.py \
     model_path:="$HOME/.cache/models/vision/LAS2_M_288x384.fp16.onnx"
 ```
 
-用 `Ctrl+C` 结束录制，再指定录制目录和新的输出目录进行回放。
+按 `Ctrl+C` 并等待录制结束。回放会使用会话中保存的相机配置和标定，结束后自动检查结果。
+启动日志保存在输出目录的 `launch.log`。
 
 ```bash
 ros2 run bringup run_vio_replay.sh "$HOME/recording" "$HOME/replay"
 ```
 
-回放使用会话中的标定和录制数据。旧会话若启用了静止初始化或设置了最小观测深度，可复制其参数文件，将这两项恢复为 `false` 和 `0.0`，再通过 `vio_parameters_file` 传入副本。桌面启动的完整参数可用 `ros2 launch bringup vio_las2_esdf_launch.py --show-args` 查看。
+## 保存视觉定位地图
 
-后台启动脚本会打印日志目录。用同一脚本的 `--status` 查看启动状态或异常退出原因，用 `--stop` 关闭该会话。进程开始运行后，相机和模型仍需初始化。
+以下命令启用全局 SLAM。保存路径的父目录必须存在，目标目录必须尚未创建。
+完成一段有效跟踪后按 `Ctrl+C`，等待保存结束。检查目录中的 `slam_save_summary.json`
+和 `slam_poses.csv`。视觉地图用于重定位，桌面显示的 TSDF/ESDF 属于独立的深度建图流程。
 
-## 模块与 ROS 2 接口
+```bash
+ros2 run bringup run_mapping_desktop.sh \
+    slam_enabled:=true slam_map_save_directory:="$HOME/room_map"
+```
 
-| ROS 2 包 | 职责和主要接口 |
-| --- | --- |
-| `camera_io` | 用 MPP 采集及解码，用 `spacemit_camera` 处理元数据和标定。发布 `/camera/left/frame_desc`、`/camera/right/frame_desc` 和 `/camera/imu/data_raw`，并提供录制和回放节点 |
-| `vio` | 使用 `spacemit_vslam` 处理双目图像与 IMU，在 `/vio/pose/image` 发布图像时刻位姿（`nav_msgs/msg/Odometry`） |
-| `las2` | 使用 Robot SDK 的 `stereo_matching::external_input` 推理双目深度，在 `/las2/depth_desc` 发布深度描述符（`common/msg/DmaDepthFrameDesc`） |
-| `esdf_drm` | 使用 `spacemit_mapping` 按图像位姿融合深度并更新 TSDF 和 ESDF，向桌面发布 `/esdf/render/frame_desc` |
-| `common` | 定义深度和特征消息，提供生命周期工具 |
-| `bringup` | 组织桌面、录制、回放等启动流程 |
+在独立进程中查询已有地图，可保留桌面应用或后端运行，在第二个终端执行以下命令。
+示例使用原生描述子地图和默认标定。换相机时，参数须与当前采集和建图时的标定、尺寸匹配。
 
-图像和深度像素保留在 DMA-BUF 中，ROS 2 消息携带缓冲区描述符和时间戳。相机和渲染的图像描述符类型均为 `mpp_msgs/msg/MppVideoFrameDesc`。
+```bash
+ros2 run vio relocalization_node --ros-args \
+    -p map_directory:="$HOME/room_map" \
+    -p calibration_file:="$(ros2 pkg prefix --share camera_io)/config/0.yaml" \
+    -p image_width:=640 -p image_height:=400
+```
+
+查看 `/localization/status`。成功匹配后，`/localization/map_pose` 发布地图坐标系下的
+左相机位姿，原有 `/vio/pose/image` 继续发布局部位姿。模型地图的参数见[重定位配置](src/navigation_bridge/README.md)。
+
+## 导航与网络预览
+
+- [导航桥](src/navigation_bridge/README.md)将位姿和深度转换为机身位姿、点云和 TF，可独立运行。
+- [Go2 导航](modules/go2_navigation/README.md)提供 SCAN 局部规划和 PCT 全局规划。
+- [RTSP 预览](src/rtsp_preview/README.md)支持相机、轨迹和导航面板，可直接订阅已有的相机节点。
+
+使用 WebRTC 时，先安装 Go 1.26.3 或更高版本。在板端加载 SDK 环境后执行以下命令。
+仅用桌面或 RTSP 时可以跳过这一步。
+
+```bash
+cd ~/spacemit_robot/middleware/ros2/slam/spacemit-vslam
+gateway="$HOME/rtsp-preview-webrtc-gateway"
+(cd src/rtsp_preview/webrtc_gateway && go build -mod=readonly -trimpath -o "$gateway" .)
+mm --with-deps -j2 -DRTSP_PREVIEW_WEBRTC_GATEWAY_BINARY="$gateway"
+```
 
 ## C++ 接入
 
 | 功能 | 公开头文件 | CMake 目标 |
 | --- | --- | --- |
-| 定位 | [`spacemit_vslam.h`](modules/vslam/include/spacemit_vslam.h) | `spacemit_vslam::spacemit_vslam` |
-| 建图和渲染 | [`spacemit_mapping.h`](modules/mapping/include/spacemit_mapping.h) | `spacemit_mapping::spacemit_mapping` |
+| 双目 VO/VIO、全局 SLAM 和地图读写 | [spacemit_vslam.h](src/vio/include/spacemit_vslam.h) | `spacemit_vslam::spacemit_vslam` |
+| 独立的 CosPlace 重定位进程 | [spacemit_vslam.h](src/vio/include/spacemit_vslam.h) | `spacemit_vslam::place` |
+| 建图和渲染 | [spacemit_mapping.h](src/mapping/include/spacemit_mapping.h) | `spacemit_mapping::spacemit_mapping` |
 
-定位库支持双目 VO/VIO 和在线全局 SLAM。定位地图保存和加载重定位暂不可用。TSDF/ESDF 建图由独立的建图库完成。
+两种定位库导出相同的 C++ 接口，每个进程只链接其中一种。K3 默认使用 SDK 提供的
+`libstereo_matching_runtime.so`。使用 ALIKED 时请核对[推理运行库兼容性](src/navigation_bridge/README.md#配置-cosplace-和-aliked)。
+图像和深度保存在 DMA-BUF 中，ROS 2 消息传输缓冲区描述符和时间戳。
 
-项目许可证见 [LICENSE](LICENSE)。预编译库的授权及第三方声明汇总在 [NOTICE](NOTICE)，安装时与 `LICENSE` 一起放在 `share/licenses/spacemit-vslam/`。
+编译时，构建脚本会逐字节核对上表的 SDK 头文件与安装目录中的副本。升级算法组件时，
+请同时更新本仓库并重新编译依赖。现有应用可继续调用兼容接口，新代码可从
+`Session::Process()` 和 `Map::Integrate()` 开始接入。
+相机模块的时间戳换算和部分访问器在头文件中内联定义。请让所有使用这些接口的
+编译单元使用同一版头文件。
+
+## 许可与再分发
+
+本仓库的 ROS 2 应用代码和相机模块采用 [Apache-2.0](LICENSE)，第三方代码保留各自许可。
+[Go2 导航的来源与许可](modules/go2_navigation/THIRD_PARTY_NOTICES.md)列出各包、源文件和程序的适用条款。
+
+- SCAN 局部规划包含 EGO-Planner 实现。分发 `scan_planner_node` 和
+  `closed_loop_controller` 时适用 GPLv3。请保留 SCAN 的 Apache-2.0 声明和
+  Cubes、L-BFGS 的 MIT 署名与许可。
+- PCT 全局规划采用 GPL-2.0-or-later。分发原生扩展时请保留适用的 pybind11 声明，
+  并核对所用 Eigen 版本的源码获取要求。
+- 发布规划器可执行文件时，请按相应 GPL 版本提供对应源码及构建、安装脚本。
+  分发整套 SDK 或系统镜像时，还需核对实际使用的 MPP、FFmpeg 和其他依赖的版本及许可。
+- VSLAM、Mapping、模型权重及厂商推理库单独提供。再分发时请核对各自的许可和署名。
+
+源码的署名信息见 [NOTICE](NOTICE)。完整 SDK 构建在
+`$PREFIX/share/licenses/spacemit-vslam/` 安装应用许可和 Go2 许可说明。

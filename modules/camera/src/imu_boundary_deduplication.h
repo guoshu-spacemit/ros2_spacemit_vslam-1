@@ -18,8 +18,8 @@ struct ImuBoundaryDeduplicationState
 // The camera repeats the final valid IMU sample of one image interval as the
 // first valid sample of the next interval.  Remove only that boundary sample;
 // a non-contiguous frame is preserved in full.
-void remove_repeated_boundary_imu(EmbeddedMetadata& metadata, ImuBoundaryDeduplicationState& state);
+void RemoveRepeatedBoundaryImu(EmbeddedMetadata& metadata, ImuBoundaryDeduplicationState& state);
 
-} // namespace camera_sdk::detail
+}  // namespace camera_sdk::detail
 
-#endif // IMU_BOUNDARY_DEDUPLICATION_H
+#endif  // IMU_BOUNDARY_DEDUPLICATION_H

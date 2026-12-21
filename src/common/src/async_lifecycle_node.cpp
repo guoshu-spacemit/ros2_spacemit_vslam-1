@@ -21,7 +21,7 @@ constexpr double kDefaultAutostartTimeoutSec = 120.0;
 constexpr double kMaxAutostartTimeoutSec = 3600.0;
 // Defer lifecycle callbacks until the executor can run the fully constructed node.
 constexpr auto kAutostartDispatchDelay = std::chrono::milliseconds(1);
-} // namespace
+}  // namespace
 
 AsyncLifecycleNode::AsyncLifecycleNode(
     const std::string& node_name, const rclcpp::NodeOptions& options)
@@ -55,7 +55,7 @@ AsyncLifecycleNode::AsyncLifecycleNode(
         autostart_timer_ = create_wall_timer(readiness_timeout,
             [this]
             {
-                cancel_autostart();
+                CancelAutostart();
                 if (get_current_state().id() ==
                     lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED)
                 {
@@ -72,7 +72,7 @@ AsyncLifecycleNode::AsyncLifecycleNode(
     }
 }
 
-void AsyncLifecycleNode::cancel_autostart()
+void AsyncLifecycleNode::CancelAutostart()
 {
     autostart_pending_ = false;
     ready_subscription_.reset();
@@ -89,7 +89,7 @@ void AsyncLifecycleNode::RunAutostart()
     {
         return;
     }
-    cancel_autostart();
+    CancelAutostart();
     // A lifecycle manager may have configured the node while it waited.
     if (get_current_state().id() != lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED)
     {
@@ -125,4 +125,4 @@ void AsyncLifecycleNode::OnAutostartFailure(const char* reason)
     }
 }
 
-} // namespace common::lifecycle
+}  // namespace common::lifecycle

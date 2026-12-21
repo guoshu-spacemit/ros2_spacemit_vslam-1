@@ -12,6 +12,7 @@ from launch_ros.substitutions import FindPackageShare
 
 
 def generate_launch_description():
+    """Connect reconstruction output to the FPV sender with shared launch options."""
     sender_share = FindPackageShare("video_transmission")
     display_width = LaunchConfiguration("display_width")
     display_height = LaunchConfiguration("display_height")
@@ -41,7 +42,7 @@ def generate_launch_description():
 
     reconstruction = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(PathJoinSubstitution([
-            FindPackageShare("bringup"), "launch", "vio_las2_esdf_launch.py",
+            FindPackageShare("bringup"), "launch", "vio_las2_mapping_launch.py",
         ])),
         launch_arguments={
             "display_width": display_width,

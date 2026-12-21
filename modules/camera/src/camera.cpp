@@ -36,26 +36,26 @@ namespace
 class MppRuntime
 {
 public:
-    static void acquire()
+    static void Acquire()
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (references_++ != 0)
             return;
         if (SYS_Init() != 0)
-            fail("SYS_Init failed");
+            Fail("SYS_Init failed");
         sys_initialized_ = true;
         if (VB_Init() != 0)
-            fail("VB_Init failed");
+            Fail("VB_Init failed");
         vb_initialized_ = true;
         if (UVC_Init() != 0)
-            fail("UVC_Init failed");
+            Fail("UVC_Init failed");
         uvc_initialized_ = true;
         if (VDEC_Init() != 0)
-            fail("VDEC_Init failed");
+            Fail("VDEC_Init failed");
         vdec_initialized_ = true;
     }
 
-    static void release() noexcept
+    static void Release() noexcept
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (references_ == 0 || --references_ != 0)
@@ -72,7 +72,7 @@ public:
     }
 
 private:
-    [[noreturn]] static void fail(const char* message)
+    [[noreturn]] static void Fail(const char* message)
     {
         if (vdec_initialized_)
             VDEC_Exit();
@@ -102,7 +102,7 @@ bool MppRuntime::vb_initialized_ = false;
 bool MppRuntime::uvc_initialized_ = false;
 bool MppRuntime::vdec_initialized_ = false;
 
-void dma_sync(int fd, std::uint64_t flags)
+void SyncDma(int fd, std::uint64_t flags)
 {
     if (fd < 0)
         return;
@@ -114,9 +114,17 @@ void dma_sync(int fd, std::uint64_t flags)
     }
 }
 
-} // namespace
-void acquire_mpp_runtime() { MppRuntime::acquire(); }
-void release_mpp_runtime() noexcept { MppRuntime::release(); }
+}  // namespace
+
+void AcquireMppRuntime()
+{
+    MppRuntime::Acquire();
+}
+
+void ReleaseMppRuntime() noexcept
+{
+    MppRuntime::Release();
+}
 #endif
 
 struct CameraState
@@ -124,8 +132,8 @@ struct CameraState
     explicit CameraState(CameraConfig value) : config(std::move(value))
     {
 #ifdef CAMERA_SDK_WITH_MPP
-        validate_decoder_input_pool(config.decoder_input_pool);
-        if (config.decoder_input_pool.enabled && config.capture_format != CaptureFormat::mjpeg)
+        ValidateDecoderInputPool(config.decoder_input_pool);
+        if (config.decoder_input_pool.enabled && config.capture_format != CaptureFormat::kMjpeg)
         {
             throw std::invalid_argument("decoder input pool requires MJPEG capture");
         }
@@ -133,7 +141,7 @@ struct CameraState
         {
             throw std::invalid_argument("camera geometry cannot contain Nori metadata area");
         }
-        MppRuntime::acquire();
+        MppRuntime::Acquire();
         runtime_acquired = true;
         try
         {
@@ -153,17 +161,17 @@ struct CameraState
             UvcChnAttr channel{};
             channel.u32Width = config.width;
             channel.u32Height = config.height;
-            channel.ePixelFormat = config.capture_format == CaptureFormat::mjpeg
+            channel.ePixelFormat = config.capture_format == CaptureFormat::kMjpeg
                 ? MPP_PIXEL_FORMAT_MJPEG
                 : MPP_PIXEL_FORMAT_YUYV;
             channel.u32Fps = config.fps;
             channel.u32Depth =
-                config.capture_format == CaptureFormat::mjpeg ? 0 : config.queue_depth;
+                config.capture_format == CaptureFormat::kMjpeg ? 0 : config.queue_depth;
             if (UVC_SetChnAttr(config.mpp_device_id, 0, &channel) != 0)
             {
                 throw std::runtime_error("UVC_SetChnAttr failed");
             }
-            if (config.capture_format == CaptureFormat::mjpeg)
+            if (config.capture_format == CaptureFormat::kMjpeg)
             {
                 VdecChnAttr decoder{};
                 decoder.eCodecType = MPP_STREAM_CODEC_MJPEG;
@@ -171,7 +179,7 @@ struct CameraState
                 decoder.u32Width = config.width;
                 decoder.u32Height = config.height;
                 decoder.u32Align = 16;
-                set_decoder_input_mode(decoder, config.decoder_input_pool);
+                SetDecoderInputMode(decoder, config.decoder_input_pool);
                 if (VDEC_CreateChn(config.mpp_device_id, &decoder) != 0)
                 {
                     throw std::runtime_error("VDEC_CreateChn failed");
@@ -190,7 +198,7 @@ struct CameraState
                     throw std::runtime_error("SYS_Bind UVC to VDEC failed");
                 }
                 decoder_bound = true;
-                if (configure_decoder_input_pool(
+                if (ConfigureDecoderInputPool(
                         source_node, decoder_node, config.decoder_input_pool) != 0)
                 {
                     throw std::runtime_error("SYS_ConfigStreamDmaBufPool failed");
@@ -205,7 +213,7 @@ struct CameraState
         }
         catch (...)
         {
-            close();
+            Close();
             throw;
         }
 #else
@@ -213,9 +221,9 @@ struct CameraState
 #endif
     }
 
-    ~CameraState() { close(); }
+    ~CameraState() { Close(); }
 
-    void close() noexcept
+    void Close() noexcept
     {
 #ifdef CAMERA_SDK_WITH_MPP
         if (channel_enabled)
@@ -233,7 +241,7 @@ struct CameraState
         decoder_bound = decoder_enabled = decoder_created = false;
         channel_enabled = device_enabled = device_created = false;
         if (runtime_acquired)
-            MppRuntime::release();
+            MppRuntime::Release();
         runtime_acquired = false;
 #endif
     }
@@ -268,7 +276,7 @@ struct FrameState
     {
         if (!camera)
             return;
-        if (camera->config.capture_format == CaptureFormat::mjpeg)
+        if (camera->config.capture_format == CaptureFormat::kMjpeg)
         {
             VDEC_ReleaseFrame(camera->config.mpp_device_id, mpp_frame.ulBufferId);
         }
@@ -280,38 +288,54 @@ struct FrameState
 #endif
 };
 
-} // namespace detail
+}  // namespace detail
 
 Frame::Frame() noexcept = default;
 Frame::~Frame() = default;
 Frame::Frame(Frame&&) noexcept = default;
 Frame& Frame::operator=(Frame&&) noexcept = default;
-Frame::Frame(std::unique_ptr<detail::FrameState> state) noexcept : state_(std::move(state)) {}
-Frame::operator bool() const noexcept { return static_cast<bool>(state_); }
 
-const ImageView& Frame::image() const
+Frame::Frame(std::unique_ptr<detail::FrameState> state) noexcept : state_(std::move(state)) {}
+
+Frame::operator bool() const noexcept
+{
+    return static_cast<bool>(state_);
+}
+
+const ImageView& Frame::GetImage() const
 {
     if (!state_)
         throw std::logic_error("empty frame");
     return state_->image;
 }
 
-const EmbeddedMetadata& Frame::metadata() const
+const ImageView& Frame::image() const
+{
+    return GetImage();
+}
+
+const EmbeddedMetadata& Frame::GetMetadata() const
 {
     if (!state_)
         throw std::logic_error("empty frame");
     return state_->metadata;
 }
 
+const EmbeddedMetadata& Frame::metadata() const
+{
+    return GetMetadata();
+}
+
 Camera::Camera(CameraConfig config)
     : state_(std::make_shared<detail::CameraState>(std::move(config)))
 {
 }
+
 Camera::~Camera() = default;
 Camera::Camera(Camera&&) noexcept = default;
 Camera& Camera::operator=(Camera&&) noexcept = default;
 
-Frame Camera::get_frame(int timeout_ms)
+Frame Camera::GetFrame(int timeout_ms)
 {
     if (!state_)
         throw std::logic_error("empty camera");
@@ -319,7 +343,7 @@ Frame Camera::get_frame(int timeout_ms)
     std::lock_guard<std::mutex> lock(state_->get_mutex);
     auto frame = std::make_unique<detail::FrameState>();
     frame->camera = state_;
-    const bool decoded_mjpeg = state_->config.capture_format == CaptureFormat::mjpeg;
+    const bool decoded_mjpeg = state_->config.capture_format == CaptureFormat::kMjpeg;
     const S32 result = decoded_mjpeg
         ? VDEC_GetFrame(state_->config.mpp_device_id, &frame->mpp_frame, timeout_ms)
         : UVC_GetFrame(state_->config.mpp_device_id, 0, &frame->mpp_frame, timeout_ms);
@@ -352,22 +376,22 @@ Frame Camera::get_frame(int timeout_ms)
     frame->image.width = state_->config.width;
     frame->image.height = state_->config.height;
     frame->image.stride = stride;
-    frame->image.format = decoded_mjpeg ? PixelFormat::nv12 : PixelFormat::yuyv422;
+    frame->image.format = decoded_mjpeg ? PixelFormat::kNv12 : PixelFormat::kYuyv422;
     frame->image.metadata_x = 0;
     frame->image.stereo_x = state_->config.metadata_width;
     frame->image.stereo_width = state_->config.width - state_->config.metadata_width;
 
     std::string decode_error;
-    detail::dma_sync(dma_fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+    detail::SyncDma(dma_fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
     const LumaView metadata_image{frame->image.data, frame->image.width, frame->image.height,
         stride, decoded_mjpeg ? 1U : 2U};
-    const bool decoded = decode_embedded_metadata(metadata_image, frame->metadata, &decode_error);
-    detail::dma_sync(dma_fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+    const bool decoded = DecodeEmbeddedMetadata(metadata_image, frame->metadata, &decode_error);
+    detail::SyncDma(dma_fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
     if (decoded &&
-        detail::unwrap_metadata_timestamps(
+        detail::UnwrapMetadataTimestamps(
             frame->metadata, state_->last_frame_timestamp, state_->have_timestamp))
     {
-        detail::remove_repeated_boundary_imu(frame->metadata, state_->imu_boundary_deduplication);
+        detail::RemoveRepeatedBoundaryImu(frame->metadata, state_->imu_boundary_deduplication);
         state_->last_frame_timestamp = frame->metadata.exposure_end_us;
         state_->have_timestamp = true;
     }
@@ -382,11 +406,21 @@ Frame Camera::get_frame(int timeout_ms)
 #endif
 }
 
-const CameraConfig& Camera::config() const
+Frame Camera::get_frame(int timeout_ms)
+{
+    return GetFrame(timeout_ms);
+}
+
+const CameraConfig& Camera::GetConfig() const
 {
     if (!state_)
         throw std::logic_error("empty camera");
     return state_->config;
 }
 
-} // namespace camera_sdk
+const CameraConfig& Camera::config() const
+{
+    return GetConfig();
+}
+
+}  // namespace camera_sdk

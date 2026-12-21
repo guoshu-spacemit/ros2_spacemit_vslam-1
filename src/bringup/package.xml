@@ -3,7 +3,7 @@
   <name>bringup</name>
   <version>0.1.0</version>
   <description>Launch entry points for ROBOT video, VIO, depth, and reconstruction pipelines.</description>
-  <maintainer email="guoshu@example.com">guoshu</maintainer>
+  <maintainer email="robot_team@spacemit.com">robot_team</maintainer>
   <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
@@ -18,9 +18,15 @@
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
-  <exec_depend>esdf_drm</exec_depend>
+  <exec_depend>mapping</exec_depend>
   <exec_depend>las2</exec_depend>
   <exec_depend>vio</exec_depend>
+  <exec_depend>navigation_bridge</exec_depend>
+  <exec_depend>scan_planner</exec_depend>
+  <exec_depend>pct_global_planner</exec_depend>
+  <exec_depend>rtsp_preview</exec_depend>
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>python3-pytest</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

@@ -1,3 +1,7 @@
+/**
+ * @file camera_mpp_config.h
+ * @brief Validate camera acquisition and MPP decoding parameters.
+ */
 #ifndef CAMERA_MPP_CONFIG_H
 #define CAMERA_MPP_CONFIG_H
 
@@ -77,8 +81,8 @@ struct BridgeConfig
     camera_sdk::DecoderInputPoolConfig decoder_input_pool;
 };
 
-BridgeConfig load_config(const std::string& path, int fps_override);
+BridgeConfig LoadConfig(const std::string& path, int fps_override);
 
-} // namespace camera_io::detail
+}  // namespace camera_io::detail
 
-#endif // CAMERA_MPP_CONFIG_H
+#endif  // CAMERA_MPP_CONFIG_H

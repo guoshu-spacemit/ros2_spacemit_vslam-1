@@ -1,5 +1,10 @@
+/**
+ * @file decoder_input_pool_mpp.h
+ * @brief Configure compressed input buffers for the MPP decoder.
+ */
 #ifndef DECODER_INPUT_POOL_MPP_H
 #define DECODER_INPUT_POOL_MPP_H
+
 #include <boost/property_tree/ptree.hpp>
 #include <cstdint>
 #include <limits>
@@ -12,7 +17,7 @@
 namespace camera_io::detail
 {
 
-inline camera_sdk::DecoderInputPoolConfig load_decoder_input_pool(
+inline camera_sdk::DecoderInputPoolConfig LoadDecoderInputPool(
     const boost::property_tree::ptree& root)
 {
     camera_sdk::DecoderInputPoolConfig config;
@@ -45,14 +50,14 @@ inline camera_sdk::DecoderInputPoolConfig load_decoder_input_pool(
     }
     config.slot_bytes = static_cast<std::uint32_t>(bytes);
     config.slot_count = static_cast<std::uint32_t>(count);
-    config.validate();
+    config.Validate();
     return config;
 }
 
-inline void validate_decoder_input_pool(
+inline void ValidateDecoderInputPool(
     const camera_sdk::DecoderInputPoolConfig& config, bool decode_enabled)
 {
-    config.validate();
+    config.Validate();
     if (!config.enabled)
     {
         return;
@@ -68,10 +73,10 @@ inline void validate_decoder_input_pool(
 #endif
 }
 
-inline void set_decoder_input_pool_mode(
+inline void SetDecoderInputPoolMode(
     VdecChnAttr& attr, const camera_sdk::DecoderInputPoolConfig& config)
 {
-    validate_decoder_input_pool(config, true);
+    ValidateDecoderInputPool(config, true);
 #ifdef CAMERA_MPP_HAS_INPUT_POOL
     attr.bEnableInputDmaBuf = config.enabled;
 #else
@@ -79,10 +84,10 @@ inline void set_decoder_input_pool_mode(
 #endif
 }
 
-inline S32 configure_decoder_input_pool(
+inline S32 ConfigureDecoderInputPool(
     const MppNode& source, const MppNode& sink, const camera_sdk::DecoderInputPoolConfig& config)
 {
-    validate_decoder_input_pool(config, true);
+    ValidateDecoderInputPool(config, true);
 #ifdef CAMERA_MPP_HAS_INPUT_POOL
     if (config.enabled)
     {
@@ -95,6 +100,6 @@ inline S32 configure_decoder_input_pool(
     return 0;
 }
 
-} // namespace camera_io::detail
+}  // namespace camera_io::detail
 
-#endif // DECODER_INPUT_POOL_MPP_H
+#endif  // DECODER_INPUT_POOL_MPP_H

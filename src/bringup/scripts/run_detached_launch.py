@@ -26,6 +26,7 @@ STARTUP_TIMEOUT = STOP_TIMEOUT + 2
 
 
 def write_status(state, **details):
+    """Atomically replace the supervisor status file with the latest state and details."""
     temporary = STATUS.with_suffix(".new")
     with open_output(temporary) as output:
         output.write(json.dumps({"state": state, **details}, indent=2) + "\n")
@@ -33,6 +34,7 @@ def write_status(state, **details):
 
 
 def open_output(path, *, append=False):
+    """Open a regular log file for append or truncation without following symlinks."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
     flags |= os.O_APPEND if append else os.O_TRUNC
     descriptor = os.open(path, flags, 0o600)
@@ -56,6 +58,7 @@ def process_groups_live(groups):
 
 
 async def stop_children(children):
+    """Stop supervised process groups in stages and wait for their direct children."""
     groups = {process.pid for process in children.values()}
     for sig, timeout in SIGNAL_TIMEOUTS:
         groups.intersection_update(process_groups_live(groups))
@@ -77,6 +80,7 @@ async def stop_children(children):
 
 
 async def supervise(commands, working_directory):
+    """Start the grouped commands and stop all children on a control request or failure."""
     stopping = asyncio.Event()
     stopped = asyncio.Event()
     responses = set()
@@ -88,6 +92,7 @@ async def supervise(commands, working_directory):
     roles = [name for name, _, _ in commands]
 
     async def request_control(reader, writer):
+        """Reply to a single status or stop request and close the client connection."""
         task = asyncio.current_task()
         responses.add(task)
         try:
@@ -177,6 +182,7 @@ async def supervise(commands, working_directory):
 
 
 def ask_control(request, timeout):
+    """Read one supervisor reply within the timeout or return None if unavailable."""
     try:
         control_info = CONTROL.lstat()
     except FileNotFoundError:
@@ -195,6 +201,7 @@ def ask_control(request, timeout):
 
 
 def stop_existing():
+    """Request shutdown and reject leftover process groups with no active supervisor."""
     reply = ask_control(b"stop\n", STOP_TIMEOUT)
     if reply:
         if reply != b"stopped\n":
@@ -218,12 +225,15 @@ def stop_existing():
     active = set(process_groups_live(groups)) if groups else set()
     if active:
         names = ", ".join(groups[group] for group in sorted(active))
-        raise RuntimeError(f"Unmanaged process groups referenced by {names}; stop their original launcher")
+        raise RuntimeError(
+            f"Unmanaged process groups referenced by {names}; stop their original launcher"
+        )
     for pid_file in pid_files:
         pid_file.unlink(missing_ok=True)
 
 
 def start(run_directory, working_directory, helper, arguments, before_start):
+    """Stop the previous launch and start the detached supervisor in its run directory."""
     stop_existing()
     if before_start:
         result = subprocess.run(before_start, cwd=working_directory, check=False)
@@ -234,8 +244,12 @@ def start(run_directory, working_directory, helper, arguments, before_start):
     with open_output("supervisor.log") as log:
         supervisor = subprocess.Popen(
             [sys.executable, helper, "supervise", run_directory, *arguments],
-            cwd=working_directory, start_new_session=True, text=True,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log,
+            cwd=working_directory,
+            start_new_session=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=log,
         )
     with supervisor.stdout:
         try:
@@ -254,6 +268,7 @@ def start(run_directory, working_directory, helper, arguments, before_start):
 
 
 def parse_commands(arguments, parser):
+    """Validate grouped launch arguments and return name, log and command tuples."""
     commands = []
     for item in arguments:
         if not commands or item == ":::":
@@ -265,9 +280,12 @@ def parse_commands(arguments, parser):
         if len(command) < 3:
             parser.error("Expected NAME LOGFILE COMMAND [ARG ...]")
         name, log = command[:2]
-        if (not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*", name) or name in names
-                or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*\.log", log)
-                or log == "supervisor.log"):
+        if (
+            not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*", name)
+            or name in names
+            or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*\.log", log)
+            or log == "supervisor.log"
+        ):
             parser.error("Expected distinct process names and simple .log filenames")
         names.add(name)
     if not names:
@@ -276,6 +294,7 @@ def parse_commands(arguments, parser):
 
 
 def main():
+    """Dispatch a launch control action using the selected protected run directory."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("start", "stop", "status", "prepare", "supervise"))
     parser.add_argument("run_directory", type=Path)
@@ -284,15 +303,24 @@ def main():
     helper = Path(__file__).resolve()
     working_directory = Path.cwd()
     run_directory = args.run_directory.absolute()
-    if args.action in {"stop", "status"} and not run_directory.exists() and not run_directory.is_symlink():
+    if (
+        args.action in {"stop", "status"}
+        and not run_directory.exists()
+        and not run_directory.is_symlink()
+    ):
         if args.action == "status":
             print("No launch submitted.")
         return 0
     run_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory_info = run_directory.lstat()
-    if (not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != os.geteuid()
-            or directory_info.st_mode & 0o022):
-        raise RuntimeError(f"Run directory must be owned by this user and protected from writes: {run_directory}")
+    if (
+        not stat.S_ISDIR(directory_info.st_mode)
+        or directory_info.st_uid != os.geteuid()
+        or directory_info.st_mode & 0o022
+    ):
+        raise RuntimeError(
+            f"Run directory must be owned by this user and protected from writes: {run_directory}"
+        )
     os.chdir(run_directory)
     if args.action == "prepare":
         return 0

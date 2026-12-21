@@ -22,13 +22,14 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
-#include <filesystem> // NOLINT(build/c++17): This target requires C++17.
+#include <filesystem>  // NOLINT(build/c++17): This target requires C++17.
 #include <fstream>
 #include <cstdio>
 #include <fcntl.h>
 #include <unistd.h>
 #include <iomanip>
 #include <limits>
+#include <map>
 #include <string_view>
 #include <condition_variable>
 #include <cerrno>
@@ -40,6 +41,7 @@
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <geometry_msgs/msg/vector3_stamped.hpp>
 #include <memory>
+#include "vio/rotation_bridge_queue.h"
 #include <mpp_msgs/msg/mpp_video_frame_desc.hpp>
 #include <mutex>
 #include <nav_msgs/msg/odometry.hpp>
@@ -47,6 +49,8 @@
 #include <optional>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
+#include <sensor_msgs/image_encodings.hpp>
+#include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <set>
 #include <sstream>
@@ -58,6 +62,7 @@
 #include <string>
 #include <thread>
 #include <common/msg/feature_point_array.hpp>
+#include <common/msg/aliked_query.hpp>
 #include <vio/executor_event.h>
 #include <utility>
 #include <vector>
@@ -69,11 +74,13 @@
 #include "vio/frame_feature_diagnostics.h"
 #include "vio/dma_import_audit.h"
 #include "vio/frame_recorder.h"
+#include "vio/imported_buffer.h"
 #include "vio/imu_propagator.h"
 #include "vio/localization_history.h"
 #include "vio/localization_request.h"
 #include "vio/observation_settings.h"
 #include "vio/replay_manifest.h"
+#include "vio/rig_calibration.h"
 #include "vio/tracking_mode.h"
 
 namespace vio
@@ -83,250 +90,38 @@ namespace localization = spacemit_vslam::localization;
 using Frame = mpp_msgs::msg::MppVideoFrameDesc;
 using StereoSyncPolicy = message_filters::sync_policies::ExactTime<Frame, Frame>;
 
-std::array<double, 16> LoadCalibrationMatrix(const YAML::Node& node, const std::string& name)
+// External ALIKED query packets have a fixed wire contract (common/msg/AlikedQuery):
+// 128 descriptor values per feature, at most 1000 pixels_xy entries.
+constexpr std::size_t kAlikedDescriptorValues = 128;
+constexpr std::size_t kAlikedQueryMinFeatures = 20;
+constexpr std::size_t kAlikedQueryMaxFeatures = 500;
+constexpr std::int64_t kAlikedQueryWaitMs = 200;
+constexpr double kAlikedQueryCacheSeconds = 3.0;
+constexpr std::size_t kAlikedQueryCacheSize = 8;
+
+// Session status reasons are the only structured signal for an invalid pose;
+// keep the label stable so field logs can be grepped by reason.
+const char* LocalReasonLabel(localization::LocalTrackingReason reason)
 {
-    if (!node || !node.IsSequence() || node.size() != 4)
+    switch (reason)
     {
-        throw std::runtime_error(name + " must be a 4x4 matrix");
+    case localization::LocalTrackingReason::kAwaitingObservation:
+        return "awaiting_observation";
+    case localization::LocalTrackingReason::kNone:
+        return "none";
+    case localization::LocalTrackingReason::kMissingInertialCoverage:
+        return "missing_inertial_coverage";
+    case localization::LocalTrackingReason::kVisualTrackingFailed:
+        return "visual_tracking_failed";
+    case localization::LocalTrackingReason::kInertialEstimationFailed:
+        return "inertial_estimation_failed";
+    case localization::LocalTrackingReason::kProcessingFailed:
+        return "processing_failed";
+    case localization::LocalTrackingReason::kTrackingTimeout:
+        return "tracking_timeout";
     }
-    std::array<double, 16> matrix{};
-    for (std::size_t row = 0; row < 4; ++row)
-    {
-        if (!node[row].IsSequence() || node[row].size() != 4)
-        {
-            throw std::runtime_error(name + " must be a 4x4 matrix");
-        }
-        for (std::size_t column = 0; column < 4; ++column)
-        {
-            matrix[row * 4 + column] = node[row][column].as<double>();
-        }
-    }
-    return matrix;
+    return "unknown";
 }
-
-std::array<double, 16> InvertRigidTransform(const std::array<double, 16>& input)
-{
-    std::array<double, 16> output{input[0], input[4], input[8], 0.0, input[1], input[5], input[9],
-        0.0, input[2], input[6], input[10], 0.0, 0.0, 0.0, 0.0, 1.0};
-    output[3] = -(output[0] * input[3] + output[1] * input[7] + output[2] * input[11]);
-    output[7] = -(output[4] * input[3] + output[5] * input[7] + output[6] * input[11]);
-    output[11] = -(output[8] * input[3] + output[9] * input[7] + output[10] * input[11]);
-    return output;
-}
-
-Eigen::Matrix3f rotation_from_matrix(const std::array<double, 16>& matrix)
-{
-    Eigen::Matrix3f rotation;
-    for (int row = 0; row < 3; ++row)
-    {
-        for (int column = 0; column < 3; ++column)
-        {
-            rotation(row, column) = static_cast<float>(matrix[row * 4 + column]);
-        }
-    }
-    return rotation;
-}
-
-localization::Pose pose_from_matrix(const std::array<double, 16>& matrix)
-{
-    const Eigen::Matrix3f rotation = rotation_from_matrix(matrix);
-    const Eigen::Quaternionf quaternion(rotation);
-    const Eigen::Quaternionf normalized = quaternion.normalized();
-    localization::Pose pose;
-    pose.orientation_xyzw = {normalized.x(), normalized.y(), normalized.z(), normalized.w()};
-    pose.translation_m = {static_cast<float>(matrix[3]), static_cast<float>(matrix[7]),
-        static_cast<float>(matrix[11])};
-    return pose;
-}
-
-localization::CameraCalibration LoadCameraCalibration(
-    const YAML::Node& node, const std::string& name, int output_width, int output_height)
-{
-    if (!node || !node["camera_model"] || !node["distortion_model"])
-    {
-        throw std::runtime_error(name + " is missing camera model fields");
-    }
-    const std::string model = node["camera_model"].as<std::string>();
-    const std::string distortion_model = node["distortion_model"].as<std::string>();
-    if (model != "pinhole")
-    {
-        throw std::runtime_error(name + ": only pinhole cameras are supported");
-    }
-    const auto intrinsics = node["intrinsics"].as<std::vector<float>>();
-    const auto resolution = node["resolution"].as<std::vector<int>>();
-    const auto distortion = node["distortion_coeffs"].as<std::vector<float>>();
-    if (intrinsics.size() != 4 || resolution.size() != 2)
-    {
-        throw std::runtime_error("invalid " + name + " intrinsics or resolution");
-    }
-
-    if ((output_width == 0) != (output_height == 0) || output_width < 0 || output_height < 0)
-    {
-        throw std::runtime_error("image_width and image_height must both be zero or positive");
-    }
-    if (output_width == 0)
-    {
-        output_width = resolution[0];
-        output_height = resolution[1];
-    }
-    const float scale_x = static_cast<float>(output_width) / static_cast<float>(resolution[0]);
-    const float scale_y = static_cast<float>(output_height) / static_cast<float>(resolution[1]);
-
-    localization::CameraCalibration camera;
-    camera.intrinsics.image = {output_width, output_height};
-    camera.intrinsics.focal_length_px = {intrinsics[0] * scale_x, intrinsics[1] * scale_y};
-    camera.intrinsics.principal_point_px = {intrinsics[2] * scale_x, intrinsics[3] * scale_y};
-    if (distortion_model == "radtan")
-    {
-        if (distortion.size() < 4)
-        {
-            throw std::runtime_error(name + ": radtan requires four coefficients");
-        }
-        camera.distortion.model = localization::LensDistortion::Model::Radtan;
-        camera.distortion.coefficients = {distortion[0], distortion[1], distortion[2],
-            distortion[3], distortion.size() > 4 ? distortion[4] : 0.0F};
-    }
-    else if (distortion_model == "equidistant")
-    {
-        if (distortion.size() != 4)
-        {
-            throw std::runtime_error(name + ": equidistant requires four coefficients");
-        }
-        camera.distortion.model = localization::LensDistortion::Model::Equidistant;
-        camera.distortion.coefficients = distortion;
-    }
-    else
-    {
-        throw std::runtime_error(name + ": unsupported distortion model " + distortion_model);
-    }
-    return camera;
-}
-
-struct LoadedRig
-{
-    localization::RigCalibration rig;
-    camera_sdk::KalibrTimeAlignment time_alignment;
-    Eigen::Matrix3f rig_from_imu = Eigen::Matrix3f::Identity();
-    std::string imu_calibration_source = "disabled";
-    float imu_yaml_update_rate_hz = 0.0F;
-};
-
-struct ImuNoiseCalibration
-{
-    float gyroscope_noise_density = 1.6968e-4F;
-    float gyroscope_random_walk = 1.9393e-5F;
-    float accelerometer_noise_density = 2.0e-3F;
-    float accelerometer_random_walk = 3.0e-3F;
-    float update_rate_hz = 0.0F;
-    std::string source = "built-in EuRoC defaults";
-};
-
-float load_positive_scalar(const YAML::Node& node, const std::string& name)
-{
-    if (!node)
-    {
-        throw std::runtime_error("IMU calibration is missing " + name);
-    }
-    const float value = node.as<float>();
-    if (!std::isfinite(value) || !(value > 0.0F))
-    {
-        throw std::runtime_error("IMU calibration " + name + " must be finite and positive");
-    }
-    return value;
-}
-
-ImuNoiseCalibration load_imu_noise_calibration(const std::string& path)
-{
-    ImuNoiseCalibration calibration;
-    if (path.empty())
-    {
-        return calibration;
-    }
-
-    const YAML::Node root = YAML::LoadFile(path);
-    const YAML::Node imu = root["imu0"];
-    if (!imu || !imu.IsMap())
-    {
-        throw std::runtime_error("IMU Kalibr file requires an imu0 mapping");
-    }
-    calibration.gyroscope_noise_density =
-        load_positive_scalar(imu["gyroscope_noise_density"], "imu0.gyroscope_noise_density");
-    calibration.gyroscope_random_walk =
-        load_positive_scalar(imu["gyroscope_random_walk"], "imu0.gyroscope_random_walk");
-    calibration.accelerometer_noise_density = load_positive_scalar(
-        imu["accelerometer_noise_density"], "imu0.accelerometer_noise_density");
-    calibration.accelerometer_random_walk =
-        load_positive_scalar(imu["accelerometer_random_walk"], "imu0.accelerometer_random_walk");
-    if (imu["update_rate"])
-    {
-        calibration.update_rate_hz = load_positive_scalar(imu["update_rate"], "imu0.update_rate");
-    }
-    calibration.source = path;
-    return calibration;
-}
-
-LoadedRig LoadRigCalibration(const std::string& path, bool use_imu, int output_width,
-    int output_height, float imu_frequency_hz, const std::string& imu_calibration_file)
-{
-    const YAML::Node root = YAML::LoadFile(path);
-    const YAML::Node cam0 = root["cam0"];
-    const YAML::Node cam1 = root["cam1"];
-    if (!cam0 || !cam1 || !cam1["T_cn_cnm1"])
-    {
-        throw std::runtime_error("stereo Kalibr file requires cam0, cam1 and T_cn_cnm1");
-    }
-
-    localization::CameraCalibration left =
-        LoadCameraCalibration(cam0, "cam0", output_width, output_height);
-    localization::CameraCalibration right =
-        LoadCameraCalibration(cam1, "cam1", output_width, output_height);
-    if (left.intrinsics.image.width_px != right.intrinsics.image.width_px ||
-        left.intrinsics.image.height_px != right.intrinsics.image.height_px)
-    {
-        throw std::runtime_error("stereo camera resolutions differ");
-    }
-    left.body_from_camera = localization::Pose{};
-    right.body_from_camera = pose_from_matrix(
-        InvertRigidTransform(LoadCalibrationMatrix(cam1["T_cn_cnm1"], "cam1.T_cn_cnm1")));
-
-    LoadedRig loaded;
-    loaded.rig.cameras = {std::move(left), std::move(right)};
-    if (use_imu)
-    {
-        if (!cam0["T_cam_imu"])
-        {
-            throw std::runtime_error("IMU mode requires cam0.T_cam_imu");
-        }
-        if (cam0["timeshift_cam_imu"])
-            loaded.time_alignment =
-                camera_sdk::KalibrTimeAlignment(cam0["timeshift_cam_imu"].as<double>());
-        const auto cam_from_imu = LoadCalibrationMatrix(cam0["T_cam_imu"], "cam0.T_cam_imu");
-        const ImuNoiseCalibration noise = load_imu_noise_calibration(imu_calibration_file);
-        localization::InertialCalibration imu;
-        imu.body_from_sensor = pose_from_matrix(cam_from_imu);
-        loaded.rig_from_imu = rotation_from_matrix(cam_from_imu);
-        imu.angular_noise.white_noise_density = noise.gyroscope_noise_density;
-        imu.angular_noise.bias_random_walk = noise.gyroscope_random_walk;
-        imu.linear_noise.white_noise_density = noise.accelerometer_noise_density;
-        imu.linear_noise.bias_random_walk = noise.accelerometer_random_walk;
-        imu.sample_rate_hz = imu_frequency_hz;
-        loaded.rig.inertial_sensors.push_back(imu);
-        loaded.imu_calibration_source = noise.source;
-        loaded.imu_yaml_update_rate_hz = noise.update_rate_hz;
-    }
-    return loaded;
-}
-
-struct MppImportOps
-{
-    rclcpp::Logger logger;
-    int import(std::uint64_t token, UL* handle) const { return VB_Import(token, handle); }
-    int release(UL handle) const { return VB_ReleaseBuffer(handle); }
-    void release_error(int result) const noexcept
-    {
-        RCLCPP_ERROR(logger, "VIO VB_ReleaseBuffer failed: result=%d", result);
-    }
-};
 
 struct DmaAuditFileCloser
 {
@@ -337,93 +132,6 @@ struct DmaAuditFileCloser
     }
 };
 
-class ImportedBuffer
-{
-public:
-    ImportedBuffer(
-        std::uint64_t token, std::shared_ptr<DmaImportAudit> audit, const rclcpp::Logger& logger)
-        : audit_(std::move(audit)), reference_(token, audit_, MppImportOps{logger})
-    {
-        if (VB_GetVirAddr(reference_.handle(), &address_) != 0 || address_ == nullptr)
-        {
-            ++audit_->map_errors;
-            throw std::runtime_error("VB_GetVirAddr failed");
-        }
-    }
-
-    ImportedBuffer(const ImportedBuffer&) = delete;
-    ImportedBuffer& operator=(const ImportedBuffer&) = delete;
-
-    const std::uint8_t* address() const { return static_cast<const std::uint8_t*>(address_); }
-
-    std::vector<std::uint8_t> copy_y(const Frame& frame) const
-    {
-        S32 fd = -1;
-        U64 physical = 0;
-        struct stat info{};
-        const auto stride = frame.plane_stride[0];
-        const auto extent =
-            static_cast<std::uint64_t>(stride) * (frame.height ? frame.height - 1 : 0) +
-            frame.width;
-        if (VB_GetDmaBufFd(reference_.handle(), &fd) != 0 || fd < 0 || fstat(fd, &info) != 0 ||
-            info.st_size <= 0 || frame.version != 1 || frame.plane_num != 2 ||
-            frame.pixel_format != MPP_PIXEL_FORMAT_NV12 ||
-            frame.compress_mode != COMPRESS_MODE_NONE || !frame.width || !frame.height ||
-            (frame.width & 1U) || (frame.height & 1U) || stride < frame.width ||
-            extent > frame.plane_size[0] || extent > frame.plane_size_valid[0] ||
-            extent > frame.total_size || VB_GetPhyAddr(reference_.handle(), &physical) != 0 ||
-            frame.plane_phy_addr[0] != physical)
-        {
-            ++audit_->map_errors;
-            throw std::runtime_error("Cannot validate localization DMA Y plane");
-        }
-        const auto sync = [this, fd](std::uint64_t flags, bool start)
-        {
-            if (start)
-                ++audit_->cache_start_calls;
-            else
-                ++audit_->cache_end_calls;
-            dma_buf_sync request{};
-            request.flags = flags;
-            int result;
-            do
-            {
-                result = ioctl(fd, DMA_BUF_IOCTL_SYNC, &request);
-            } while (result < 0 && errno == EINTR);
-            if (result != 0)
-            {
-                if (start)
-                    ++audit_->cache_start_errors;
-                else
-                    ++audit_->cache_end_errors;
-            }
-            return result;
-        };
-        if (sync(DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ, true) != 0)
-            throw std::runtime_error("Localization DMA READ START failed");
-        std::vector<std::uint8_t> pixels;
-        try
-        {
-            pixels = localization_copy_y(address(), frame.width, frame.height, stride,
-                std::min<std::size_t>(info.st_size, frame.total_size));
-        }
-        catch (...)
-        {
-            (void)sync(DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ, false);
-            throw;
-        }
-        if (sync(DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ, false) != 0)
-            throw std::runtime_error("Localization DMA READ END failed");
-        ++audit_->copies;
-        return pixels;
-    }
-
-private:
-    std::shared_ptr<DmaImportAudit> audit_;
-    AuditedImportReference<UL, MppImportOps> reference_;
-    void* address_{nullptr};
-};
-
 struct PendingStereo
 {
     PendingStereo(Frame::ConstSharedPtr l, Frame::ConstSharedPtr r,
@@ -432,20 +140,21 @@ struct PendingStereo
             right_buffer(right->token, audit, logger)
     {
     }
+
     Frame::ConstSharedPtr left;
     Frame::ConstSharedPtr right;
     ImportedBuffer left_buffer;
     ImportedBuffer right_buffer;
 };
 
-Eigen::Quaternionf quaternion_from_pose(const localization::Pose& pose)
+Eigen::Quaternionf QuaternionFromPose(const localization::Pose& pose)
 {
     return Eigen::Quaternionf(pose.orientation_xyzw[3], pose.orientation_xyzw[0],
         pose.orientation_xyzw[1], pose.orientation_xyzw[2])
         .normalized();
 }
 
-Eigen::Vector3f vector_from_pose(const localization::Pose& pose)
+Eigen::Vector3f VectorFromPose(const localization::Pose& pose)
 {
     return Eigen::Vector3f(pose.translation_m[0], pose.translation_m[1], pose.translation_m[2]);
 }
@@ -478,15 +187,16 @@ public:
             try
             {
                 std::ifstream input(manifest);
-                replay_keys_ = read_replay_manifest(input);
+                replay_keys_ = ReadReplayManifest(input);
             }
             catch (const std::exception& error)
             {
-                publish_replay_error(error.what());
+                PublishReplayError(error.what());
                 throw;
             }
         }
         const auto record_file = declare_parameter<std::string>("frame_record_file", "");
+        const bool rotate_frame_record = declare_parameter<bool>("rotate_frame_record", false);
         const auto dma_audit_file = declare_parameter<std::string>("dma_audit_file", "");
         if (!dma_audit_file.empty())
         {
@@ -516,6 +226,25 @@ public:
         world_frame_ = declare_parameter<std::string>("world_frame", "vio_world");
         rig_frame_ = declare_parameter<std::string>("rig_frame", "camera_rig");
         image_pose_topic_ = declare_parameter<std::string>("image_pose_topic", "/vio/pose/image");
+        const bool publish_localization_image =
+            declare_parameter<bool>("publish_localization_image", false);
+        const auto localization_image_topic = declare_parameter<std::string>(
+            "localization_image_topic", "/vio/localization/image_raw");
+        const bool publish_right_localization_image =
+            declare_parameter<bool>("publish_right_localization_image", false);
+        const auto localization_right_image_topic = declare_parameter<std::string>(
+            "localization_right_image_topic", "/vio/localization/right_image_raw");
+        const int localization_image_period_ms =
+            declare_parameter<int>("localization_image_min_period_ms", 500);
+        if (localization_image_period_ms < 0)
+            throw std::invalid_argument("localization_image_min_period_ms may not be negative");
+        localization_image_period_ = std::chrono::milliseconds(localization_image_period_ms);
+        if (publish_localization_image)
+            localization_image_pub_ = create_publisher<sensor_msgs::msg::Image>(
+                localization_image_topic, rclcpp::SensorDataQoS().keep_last(1));
+        if (publish_right_localization_image)
+            localization_right_image_pub_ = create_publisher<sensor_msgs::msg::Image>(
+                localization_right_image_topic, rclcpp::SensorDataQoS().keep_last(1));
         imu_pose_topic_ = declare_parameter<std::string>("imu_pose_topic", "/vio/pose/imu");
         gravity_topic_ = declare_parameter<std::string>("gravity_topic", "/vio/gravity");
         publish_static_gravity_fallback_ =
@@ -548,8 +277,7 @@ public:
         use_imu_ = declare_parameter<bool>("use_imu", true);
         const double minimum_observation_depth_m =
             declare_parameter<double>("minimum_observation_depth_m", 0.0);
-        minimum_observation_depth_m_ =
-            validate_minimum_observation_depth(minimum_observation_depth_m);
+        minimum_observation_depth_m_ = ValidateMinimumObservationDepth(minimum_observation_depth_m);
         if (minimum_observation_depth_m_ > 0.0F)
         {
             RCLCPP_INFO(
@@ -571,7 +299,11 @@ public:
                 throw std::runtime_error("automatic IMU frequency requires camera_config_file");
             imu_frequency_hz = camera_sdk::LoadImuFrequencyHz(camera_config_file, camera_fps);
         }
-        enable_external_propagation_ = declare_parameter<bool>("enable_external_propagation", true);
+        enable_external_propagation_ =
+            declare_parameter<bool>("enable_external_propagation", false);
+        // The propagated pose is dead reckoning from the last accepted visual state.
+        // Publish it only while that state is recent enough (0 disables the limit).
+        propagation_max_age_ms_ = declare_parameter<double>("propagation_max_age_ms", 200.0);
         slam_enabled_ = declare_parameter<bool>("slam_enabled", false);
         slam_pose_topic_ = declare_parameter<std::string>("slam_pose_topic", "/slam/pose/image");
         slam_trajectory_topic_ =
@@ -587,6 +319,25 @@ public:
             declare_parameter<std::string>("slam_localization_audit_file", "");
         const auto global_hint_topic =
             declare_parameter<std::string>("global_hint_topic", "/localization/global_hint");
+        aliked_query_topic_ =
+            declare_parameter<std::string>("aliked_query_topic", "/localization/aliked_query");
+        aliked_query_min_features_ = static_cast<std::size_t>(declare_parameter<int>(
+            "aliked_query_min_features", static_cast<int>(kAlikedQueryMinFeatures)));
+        aliked_query_max_features_ = static_cast<std::size_t>(declare_parameter<int>(
+            "aliked_query_max_features", static_cast<int>(kAlikedQueryMaxFeatures)));
+        aliked_query_wait_ms_ =
+            declare_parameter<int64_t>("aliked_query_wait_ms", kAlikedQueryWaitMs);
+        aliked_query_cache_seconds_ =
+            declare_parameter<double>("aliked_query_cache_seconds", kAlikedQueryCacheSeconds);
+        aliked_query_cache_size_ = static_cast<std::size_t>(declare_parameter<int>(
+            "aliked_query_cache_size", static_cast<int>(kAlikedQueryCacheSize)));
+        if (aliked_query_wait_ms_ < 0 || aliked_query_wait_ms_ > 5000 ||
+            aliked_query_cache_seconds_ <= 0.0 || aliked_query_cache_size_ == 0 ||
+            aliked_query_min_features_ == 0 ||
+            aliked_query_max_features_ < aliked_query_min_features_ ||
+            aliked_query_max_features_ > kAlikedQueryMaxFeatures)
+            throw std::runtime_error("aliked_query_* parameters must keep 1 <= min <= max <= 500, "
+                                    "wait in [0, 5000] ms and a positive cache");
         const auto slam_status_topic =
             declare_parameter<std::string>("slam_status_topic", "/localization/slam_status");
         const auto slam_ready_topic =
@@ -629,20 +380,20 @@ public:
                 throw std::invalid_argument(
                     "SLAM localization search settings must be finite positive");
 
-        const auto capabilities = localization::Session::capabilities();
+        const auto capabilities = localization::Session::GetCapabilities();
         const auto supports = [capabilities](localization::Capability capability)
         { return (capabilities & static_cast<std::uint64_t>(capability)) != 0; };
-        if (!supports(localization::Capability::Stereo) ||
-            (use_imu_ && !supports(localization::Capability::Inertial)) ||
-            (slam_enabled_ && !supports(localization::Capability::Mapping)))
+        if (!supports(localization::Capability::kStereo) ||
+            (use_imu_ && !supports(localization::Capability::kInertial)) ||
+            (slam_enabled_ && !supports(localization::Capability::kMapping)))
             throw std::runtime_error(
                 "The selected VSLAM library lacks a required sensor or mapping capability");
         if (!slam_map_save_directory_.empty() &&
-            !supports(localization::Capability::MapPersistence))
+            !supports(localization::Capability::kMapPersistence))
             throw std::invalid_argument(
                 "slam_map_save_directory requires a VSLAM backend with map persistence");
         if (!slam_map_load_directory_.empty() &&
-            !supports(localization::Capability::Relocalization))
+            !supports(localization::Capability::kRelocalization))
             throw std::invalid_argument(
                 "slam_map_load_directory requires a VSLAM backend with saved-map relocalization");
 
@@ -717,8 +468,8 @@ public:
             RCLCPP_INFO(get_logger(),
                 "Kalibr timing: cam0.timeshift_cam_imu=%" PRId64
                 "ns (%s); VIO IMU timestamp = raw IMU timestamp - shift; image unchanged",
-                imu_time_alignment_.shift_ns(),
-                imu_time_alignment_.calibrated() ? "calibrated" : "absent, zero");
+                imu_time_alignment_.GetShiftNs(),
+                imu_time_alignment_.IsCalibrated() ? "calibrated" : "absent, zero");
             const localization::InertialCalibration& imu = loaded.rig.inertial_sensors.front();
             RCLCPP_INFO(get_logger(),
                 "IMU calibration: source=%s gyro_noise=%.9g gyro_walk=%.9g "
@@ -738,15 +489,15 @@ public:
         rig_from_imu_ = loaded.rig_from_imu;
         expected_image_width_ = loaded.rig.cameras[0].intrinsics.image.width_px;
         expected_image_height_ = loaded.rig.cameras[0].intrinsics.image.height_px;
-        if (!supports(localization::Capability::Features))
+        if (!supports(localization::Capability::kFeatures))
             publish_features_ = publish_pose_inputs_ = publish_frame_diagnostics_ = false;
-        else if (!supports(localization::Capability::Quality))
+        else if (!supports(localization::Capability::kQuality))
             publish_frame_diagnostics_ = false;
-        if (!supports(localization::Capability::PoseInputs))
+        if (!supports(localization::Capability::kPoseInputs))
             publish_pose_inputs_ = false;
         localization::Options session_configuration;
         session_configuration.input_mode =
-            use_imu_ ? localization::InputMode::StereoInertial : localization::InputMode::Stereo;
+            use_imu_ ? localization::InputMode::kStereoInertial : localization::InputMode::kStereo;
         session_configuration.verbosity = spacemit_vslam_verbosity;
         session_configuration.asynchronous_processing =
             declare_parameter<bool>("asynchronous_processing", true);
@@ -772,8 +523,9 @@ public:
 
         if (!record_file.empty())
         {
-            frame_recorder_ = std::make_unique<FrameRecorder>(
-                record_file, static_cast<std::size_t>(record_capacity), world_frame_, rig_frame_);
+            frame_recorder_ = std::make_unique<FrameRecorder>(record_file,
+                static_cast<std::size_t>(record_capacity), world_frame_, rig_frame_,
+                rotate_frame_record);
             RCLCPP_INFO(get_logger(), "VIO frame recording: %s", record_file.c_str());
         }
         if (!slam_record_file.empty())
@@ -788,9 +540,9 @@ public:
         InitializeMpp();
 
         enabled_.store(start_enabled);
-        publish_tracking_mode(start_enabled ? "WAIT" : "STOPPED");
+        PublishTrackingMode(start_enabled ? "WAIT" : "STOPPED");
         if (slam_enabled_)
-            publish_slam_status("WAITING", "native SLAM session ready");
+            PublishSlamStatus("WAITING", "native SLAM session ready");
         CreateEnableService();
 
         RCLCPP_INFO(get_logger(),
@@ -811,7 +563,7 @@ public:
         // Last constructor operation: no later initialization failure can leave
         // a joinable discovery thread during construction unwinding.
         if (slam_ready_pub_)
-            start_slam_readiness();
+            StartSlamReadiness();
     }
 
     ~RobotVioNode() override
@@ -819,7 +571,7 @@ public:
         enabled_.store(false);
         try
         {
-            publish_slam_ready(false);
+            PublishSlamReady(false);
         }
         catch (const std::exception& error)
         {
@@ -847,7 +599,7 @@ public:
             get_node_waitables_interface()->remove_waitable(
                 slam_readiness_event_, stereo_callback_group_);
         slam_readiness_event_.reset();
-        localization_request_->cancel();
+        localization_request_->Cancel();
         if (localization_event_)
             get_node_waitables_interface()->remove_waitable(
                 localization_event_, stereo_callback_group_);
@@ -857,11 +609,11 @@ public:
         if (replay_ack_pub_ && !replay_failed_ && replay_position_ != replay_keys_.size())
             RCLCPP_ERROR(get_logger(), "Replay incomplete: consumed %zu of %zu targets",
                 replay_position_, replay_keys_.size());
-        pending_stereo_.reset(); // Release imported DMA buffers before VB_Exit.
+        pending_stereo_.Reset();  // Release imported DMA buffers before VB_Exit.
         // Input is stopped. Persist the map and its owned trajectory before
         // destroying the session, which waits for accepted task callbacks.
-        finalize_slam_map();
-        frame_recorder_.reset(); // Drain records after tracking has stopped.
+        FinalizeSlamMap();
+        frame_recorder_.reset();  // Drain records after tracking has stopped.
         slam_frame_recorder_.reset();
         session_.reset();
         int vb_exit_result = 0, sys_exit_result = 0;
@@ -875,7 +627,7 @@ public:
             sys_exit_result = SYS_Exit();
             sys_initialized_ = false;
         }
-        write_dma_audit(vb_exit_result, sys_exit_result);
+        WriteDmaAudit(vb_exit_result, sys_exit_result);
     }
 
 private:
@@ -929,13 +681,13 @@ private:
         // Preserve IMU callback order without serializing it with image tracking.
         imu_callback_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
         tracking_event_ = std::make_shared<ExecutorEvent>(
-            get_node_base_interface()->get_context(), [this]() { process_ready_stereo(); });
+            get_node_base_interface()->get_context(), [this]() { ProcessReadyStereo(); });
         get_node_waitables_interface()->add_waitable(tracking_event_, stereo_callback_group_);
         if (!slam_map_load_directory_.empty())
         {
             localization_event_ =
                 std::make_shared<ExecutorEvent>(get_node_base_interface()->get_context(),
-                    [this]() { process_localization_completion(); });
+                    [this]() { ProcessLocalizationCompletion(); });
             get_node_waitables_interface()->add_waitable(
                 localization_event_, stereo_callback_group_);
         }
@@ -944,42 +696,64 @@ private:
         if (localization_history_)
             global_hint_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
                 global_hint_topic, rclcpp::QoS(1).reliable(),
-                std::bind(&RobotVioNode::global_hint_callback, this, std::placeholders::_1),
+                std::bind(&RobotVioNode::GlobalHintCallback, this, std::placeholders::_1),
                 stereo_options);
+        if (slam_enabled_ && !slam_map_load_directory_.empty())
+        {
+            aliked_feature_callback_group_ =
+                create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+            rclcpp::SubscriptionOptions feature_options;
+            feature_options.callback_group = aliked_feature_callback_group_;
+            aliked_feature_sub_ = create_subscription<common::msg::AlikedQuery>(aliked_query_topic_,
+                rclcpp::QoS(2).reliable(),
+                std::bind(&RobotVioNode::AlikedFeatureCallback, this, std::placeholders::_1),
+                feature_options);
+        }
         rmw_qos_profile_t image_qos = rmw_qos_profile_sensor_data;
         image_qos.depth = static_cast<std::size_t>(image_queue_depth);
+        const bool separate_stereo_ingress =
+            declare_parameter<bool>("separate_stereo_ingress", true);
         if (replay_ack_pub_)
         {
             const auto qos = rclcpp::QoS(1).reliable();
             replay_left_sub_ = create_subscription<Frame>(
-                left_topic, qos, [this](Frame::ConstSharedPtr frame) { replay_image(frame, true); },
+                left_topic, qos, [this](Frame::ConstSharedPtr frame) { ReplayImage(frame, true); },
                 stereo_options);
             replay_right_sub_ = create_subscription<Frame>(
-                right_topic, qos, [this](Frame::ConstSharedPtr frame)
-                { replay_image(frame, false); }, stereo_options);
+                right_topic, qos,
+                [this](Frame::ConstSharedPtr frame) { ReplayImage(frame, false); }, stereo_options);
             if (!pause_topic.empty())
             {
                 replay_pause_sub_ = create_subscription<std_msgs::msg::Bool>(pause_topic,
                     rclcpp::QoS(1).reliable().transient_local(),
-                    std::bind(&RobotVioNode::replay_pause_callback, this, std::placeholders::_1),
+                    std::bind(&RobotVioNode::ReplayPauseCallback, this, std::placeholders::_1),
                     stereo_options);
             }
         }
         else
         {
+            // Keep both message_filters inputs serialized with each other, but
+            // allow live ingestion while the tracking group is in Track().
+            if (use_imu_ && separate_stereo_ingress)
+            {
+                ingress_group_ =
+                    create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+                stereo_options.callback_group = ingress_group_;
+                RCLCPP_INFO(get_logger(), "VIO live stereo ingress uses a separate callback group");
+            }
             left_sub_.subscribe(this, left_topic, image_qos, stereo_options);
             right_sub_.subscribe(this, right_topic, image_qos, stereo_options);
             sync_ = std::make_unique<message_filters::Synchronizer<StereoSyncPolicy>>(
                 StereoSyncPolicy(sync_queue_depth), left_sub_, right_sub_);
-            sync_->registerCallback(std::bind(&RobotVioNode::stereo_callback, this,
-                std::placeholders::_1, std::placeholders::_2));
+            sync_->registerCallback(std::bind(
+                &RobotVioNode::StereoCallback, this, std::placeholders::_1, std::placeholders::_2));
         }
         rclcpp::SubscriptionOptions imu_options;
         imu_options.callback_group = imu_callback_group_;
         imu_sub_ = create_subscription<sensor_msgs::msg::Imu>(imu_topic,
             replay_ack_pub_ ? rclcpp::QoS(2048).reliable()
                             : rclcpp::QoS(rclcpp::SensorDataQoS().keep_last(128)),
-            std::bind(&RobotVioNode::imu_callback, this, std::placeholders::_1), imu_options);
+            std::bind(&RobotVioNode::ImuCallback, this, std::placeholders::_1), imu_options);
     }
 
     void InitializeMpp()
@@ -1017,6 +791,38 @@ private:
         vb_initialized_ = true;
     }
 
+    // Caller holds exclusive session ownership.
+    void ClearTrackingSession()
+    {
+        PublishSlamReady(false);
+        pending_stereo_.Reset();
+        localization_request_->Cancel();
+        if (localization_history_)
+            localization_history_->Clear();
+        localized_ = false;
+        FinalizeSlamMap();
+        session_.reset();
+        feature_diagnostics_.Reset();
+        imu_history_.clear();
+        pending_imu_.clear();
+        propagator_ = ImuPropagator{};
+        propagation_reset_ns_.store(0, std::memory_order_relaxed);
+        trajectory_poses_.clear();
+        slam_trajectory_poses_.clear();
+        loop_closure_timestamps_.clear();
+        static_acceleration_sum_.setZero();
+        static_acceleration_.setZero();
+        static_gravity_samples_ = 0;
+        static_gravity_ready_ = false;
+        last_imu_timestamp_ = last_registered_imu_timestamp_ = 0;
+        last_image_timestamp_ns_ = 0;
+        tracked_frames_ = imu_samples_ = propagated_samples_ = 0;
+        last_image_frame_index_ = 0;
+        trajectory_published_ = slam_trajectory_published_ = visualization_published_ = false;
+        map_from_odom_.setIdentity();
+        external_alignment_ = false;
+    }
+
     void CreateEnableService()
     {
         enable_service_ = create_service<std_srvs::srv::SetBool>("~/set_enabled",
@@ -1039,31 +845,7 @@ private:
                 // All image, tracking and IMU callbacks take shared ownership.
                 // Wait for in-flight image and inertial submissions before destroying the session.
                 std::unique_lock<std::shared_mutex> lock(session_mutex_);
-                publish_slam_ready(false);
-                pending_stereo_.reset();
-                localization_request_->cancel();
-                if (localization_history_)
-                    localization_history_->clear();
-                localized_ = false;
-                finalize_slam_map();
-                session_.reset();
-                feature_diagnostics_.reset();
-                imu_history_.clear();
-                pending_imu_.clear();
-                propagator_ = ImuPropagator{};
-                trajectory_poses_.clear();
-                slam_trajectory_poses_.clear();
-                loop_closure_timestamps_.clear();
-                static_acceleration_sum_.setZero();
-                static_acceleration_.setZero();
-                static_gravity_samples_ = 0;
-                static_gravity_ready_ = false;
-                last_imu_timestamp_ = last_registered_imu_timestamp_ = 0;
-                last_image_timestamp_ns_ = 0;
-                tracked_frames_ = imu_samples_ = propagated_samples_ = 0;
-                last_image_frame_index_ = 0;
-                trajectory_published_ = slam_trajectory_published_ = visualization_published_ =
-                    false;
+                ClearTrackingSession();
                 try
                 {
                     if (req->data)
@@ -1084,11 +866,11 @@ private:
                 }
                 RCLCPP_INFO(get_logger(), "set_enabled=%s: %s", req->data ? "true" : "false",
                     res->message.c_str());
-                publish_tracking_mode(res->success ? (req->data ? "WAIT" : "STOPPED") : "ERROR");
+                PublishTrackingMode(res->success ? (req->data ? "WAIT" : "STOPPED") : "ERROR");
                 if (slam_enabled_)
-                    publish_slam_status("WAITING", req->data ? "fresh session" : "session stopped");
+                    PublishSlamStatus("WAITING", req->data ? "fresh session" : "session stopped");
                 if (slam_readiness_event_)
-                    slam_readiness_event_->trigger();
+                    slam_readiness_event_->Trigger();
             });
     }
 
@@ -1107,15 +889,15 @@ private:
                 {
                     if (!replay_failed_ && replay_imu_overflow_.load())
                     {
-                        publish_replay_error(
+                        PublishReplayError(
                             "pending IMU capacity exceeded; pace replay IMU delivery");
                         return;
                     }
                     if (!replay_failed_ && !replay_paused_ &&
                         replay_position_ < replay_keys_.size() &&
                         std::chrono::steady_clock::now() >= replay_deadline_)
-                        publish_replay_error("timeout waiting for target/IMU " +
-                            replay_keys_[replay_position_].text());
+                        PublishReplayError("timeout waiting for target/IMU " +
+                            replay_keys_[replay_position_].Text());
                 },
                 stereo_callback_group_);
             std_msgs::msg::String ready;
@@ -1124,7 +906,7 @@ private:
         }
     }
 
-    void write_dma_audit(int vb_exit_result, int sys_exit_result) noexcept
+    void WriteDmaAudit(int vb_exit_result, int sys_exit_result) noexcept
     {
         const auto& audit = *dma_import_audit_;
         const bool clean = audit.imports.load() == audit.release_calls.load() &&
@@ -1180,20 +962,20 @@ private:
         }
     }
 
-    void start_slam_readiness()
+    void StartSlamReadiness()
     {
-        publish_slam_ready(false);
+        PublishSlamReady(false);
         slam_graph_ = get_node_graph_interface();
         slam_graph_event_ = slam_graph_->get_graph_event();
         slam_readiness_event_ = std::make_shared<ExecutorEvent>(
-            get_node_base_interface()->get_context(), [this]() { check_slam_readiness(); });
+            get_node_base_interface()->get_context(), [this]() { CheckSlamReadiness(); });
         get_node_waitables_interface()->add_waitable(slam_readiness_event_, stereo_callback_group_);
         slam_graph_thread_ = std::thread(
             [this]()
             {
                 try
                 {
-                    slam_readiness_event_->trigger();
+                    slam_readiness_event_->Trigger();
                     while (!slam_graph_stop_.load() && rclcpp::ok())
                     {
                         // Humble forwards this to condition_variable::wait_for.
@@ -1205,7 +987,7 @@ private:
                         if (slam_graph_stop_.load() || !rclcpp::ok())
                             break;
                         if (slam_graph_event_->check_and_clear())
-                            slam_readiness_event_->trigger();
+                            slam_readiness_event_->Trigger();
                     }
                 }
                 catch (const std::exception& error)
@@ -1217,7 +999,7 @@ private:
             });
     }
 
-    void publish_slam_ready(bool value)
+    void PublishSlamReady(bool value)
     {
         if (!slam_ready_pub_)
             return;
@@ -1227,7 +1009,7 @@ private:
         slam_ready_pub_->publish(ready);
     }
 
-    void check_slam_readiness()
+    void CheckSlamReadiness()
     {
         std::shared_lock<std::shared_mutex> session_lock(session_mutex_);
         const auto left = replay_ack_pub_ ? replay_left_sub_ : left_sub_.getSubscriber();
@@ -1237,19 +1019,20 @@ private:
             right->get_publisher_count() > 0;
         if (ready != slam_ready_value_)
         {
-            publish_slam_ready(ready);
+            PublishSlamReady(ready);
             RCLCPP_INFO(
                 get_logger(), "Native SLAM matched-input readiness=%s", ready ? "true" : "false");
         }
     }
-    static Eigen::Isometry3d localization_pose(const localization::Pose& pose)
+
+    static Eigen::Isometry3d LocalizationPose(const localization::Pose& pose)
     {
-        return vio::localization_pose(pose.translation_m[0], pose.translation_m[1],
+        return vio::LocalizationPose(pose.translation_m[0], pose.translation_m[1],
             pose.translation_m[2], pose.orientation_xyzw[0], pose.orientation_xyzw[1],
             pose.orientation_xyzw[2], pose.orientation_xyzw[3]);
     }
 
-    static localization::Pose native_pose(const Eigen::Isometry3d& pose)
+    static localization::Pose NativePose(const Eigen::Isometry3d& pose)
     {
         localization::Pose result;
         const Eigen::Quaterniond q(pose.linear());
@@ -1263,28 +1046,28 @@ private:
         return result;
     }
 
-    static std::string operation_detail(
+    static std::string OperationDetail(
         localization::OperationStatus status, const std::string& detail)
     {
         if (!detail.empty())
             return detail;
         switch (status)
         {
-        case localization::OperationStatus::Succeeded:
+        case localization::OperationStatus::kSucceeded:
             return "Map operation completed";
-        case localization::OperationStatus::NotFound:
+        case localization::OperationStatus::kNotFound:
             return "Requested map data or pose was not found";
-        case localization::OperationStatus::Unsupported:
+        case localization::OperationStatus::kUnsupported:
             return "The selected library does not support this map request";
-        case localization::OperationStatus::StaleObservation:
+        case localization::OperationStatus::kStaleObservation:
             return "Observation snapshot no longer has a usable tracking reference";
-        case localization::OperationStatus::Failed:
+        case localization::OperationStatus::kFailed:
             return "Map operation failed";
         }
         return "Map operation returned an unknown status";
     }
 
-    static std::string json_quote(const std::string& value)
+    static std::string JsonQuote(const std::string& value)
     {
         std::ostringstream result;
         result << '"';
@@ -1300,7 +1083,7 @@ private:
         return result.str();
     }
 
-    void publish_slam_status(const std::string& state, const std::string& detail,
+    void PublishSlamStatus(const std::string& state, const std::string& detail,
         std::int64_t timestamp_ns = 0, double elapsed_ms = 0.0)
     {
         if (slam_status_pub_)
@@ -1327,11 +1110,39 @@ private:
         }
     }
 
-    void global_hint_callback(const geometry_msgs::msg::PoseStamped::ConstSharedPtr hint)
+    void AlikedFeatureCallback(const common::msg::AlikedQuery::ConstSharedPtr message)
+    {
+        const auto timestamp_ns =
+            static_cast<std::int64_t>(message->header.stamp.sec) * 1000000000LL +
+            message->header.stamp.nanosec;
+        if (timestamp_ns <= 0 || message->pixels_xy.size() % 2 != 0 ||
+            message->descriptors.size() % kAlikedDescriptorValues != 0 ||
+            message->pixels_xy.size() / 2 !=
+                message->descriptors.size() / kAlikedDescriptorValues ||
+            message->pixels_xy.size() / 2 > aliked_query_max_features_)
+        {
+            RCLCPP_WARN_THROTTLE(
+                get_logger(), *get_clock(), 2000, "Ignoring malformed ALIKED query feature packet");
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(aliked_feature_mutex_);
+            aliked_features_[timestamp_ns] = message;
+            const auto cache_ns = static_cast<std::int64_t>(aliked_query_cache_seconds_ * 1e9);
+            const auto oldest_to_keep = timestamp_ns - cache_ns;
+            while (!aliked_features_.empty() &&
+                (aliked_features_.size() > aliked_query_cache_size_ ||
+                    aliked_features_.begin()->first < oldest_to_keep))
+                aliked_features_.erase(aliked_features_.begin());
+        }
+        aliked_feature_condition_.notify_all();
+    }
+
+    void GlobalHintCallback(const geometry_msgs::msg::PoseStamped::ConstSharedPtr hint)
     {
         std::shared_lock<std::shared_mutex> session_lock(session_mutex_);
         if (!enabled_.load() || !session_ || !slam_enabled_ || localized_ ||
-            localization_request_->busy())
+            localization_request_->IsBusy())
             return;
         const auto timestamp_ns = static_cast<std::int64_t>(hint->header.stamp.sec) * 1000000000LL +
             hint->header.stamp.nanosec;
@@ -1341,8 +1152,8 @@ private:
                 throw std::invalid_argument("Global hint frame does not match slam_map_frame");
             const auto& p = hint->pose.position;
             const auto& q = hint->pose.orientation;
-            const auto guess = vio::localization_pose(p.x, p.y, p.z, q.x, q.y, q.z, q.w);
-            const auto* frame = localization_history_->find(timestamp_ns);
+            const auto guess = vio::LocalizationPose(p.x, p.y, p.z, q.x, q.y, q.z, q.w);
+            const auto* frame = localization_history_->Find(timestamp_ns);
             if (!frame)
                 throw std::invalid_argument(
                     "Exact original hint timestamp is absent from bounded history");
@@ -1350,6 +1161,28 @@ private:
             if (age < 0 || age > localization_max_age_ns_)
                 throw std::invalid_argument(
                     "Global hint timestamp exceeds the image history age limit");
+            common::msg::AlikedQuery::ConstSharedPtr query_features;
+            {
+                std::unique_lock<std::mutex> lock(aliked_feature_mutex_);
+                aliked_feature_condition_.wait_for(lock,
+                    std::chrono::milliseconds(aliked_query_wait_ms_), [&]()
+                    { return aliked_features_.find(timestamp_ns) != aliked_features_.end(); });
+                const auto found = aliked_features_.find(timestamp_ns);
+                if (found != aliked_features_.end())
+                {
+                    query_features = std::move(found->second);
+                    aliked_features_.erase(found);
+                }
+            }
+            if (!query_features)
+                throw std::invalid_argument("matching ALIKED query features are not available");
+            const auto feature_count = query_features->pixels_xy.size() / 2;
+            if (query_features->descriptor_profile.empty() ||
+                feature_count < aliked_query_min_features_ ||
+                feature_count > aliked_query_max_features_ ||
+                query_features->descriptors.size() != feature_count * kAlikedDescriptorValues)
+                throw std::invalid_argument("ALIKED query packet has an invalid profile or shape");
+
             std::vector<localization::InputImage> images;
             for (std::uint32_t eye = 0; eye < 2; ++eye)
             {
@@ -1365,42 +1198,67 @@ private:
             const auto begin = std::chrono::steady_clock::now();
             localization::RelocalizationRequest job;
             job.map.location = slam_map_load_directory_;
-            job.observation = session_->capture_observation(images);
-            if (job.observation.timestamp_ns() != timestamp_ns)
+            job.observation = session_->CaptureObservation(images);
+            if (job.observation.GetTimestampNs() != timestamp_ns)
                 throw std::runtime_error("Observation snapshot does not match the hint timestamp");
-            job.prior = localization::PosePrior{native_pose(guess)};
+            job.prior = localization::PosePrior{NativePose(guess)};
             job.search = localization_settings_;
-            const auto generation = localization_request_->begin(timestamp_ns);
+            job.features.profile = query_features->descriptor_profile;
+            job.features.features.reserve(feature_count);
+            for (std::size_t index = 0; index < feature_count; ++index)
+            {
+                localization::LocalFeature feature;
+                feature.pixel = {
+                    query_features->pixels_xy[index * 2], query_features->pixels_xy[index * 2 + 1]};
+                const auto begin =
+                    query_features->descriptors.begin() + static_cast<std::ptrdiff_t>(index * 128);
+                feature.descriptor.assign(begin, begin + 128);
+                job.features.features.push_back(std::move(feature));
+            }
+            const auto generation = localization_request_->Begin(timestamp_ns);
             if (!generation)
                 return;
             const auto request = localization_request_;
             const std::weak_ptr<ExecutorEvent> event = localization_event_;
             try
             {
-                publish_slam_status("LOCALIZING", "saved-map localization queued", timestamp_ns);
-                session_->relocalize(job,
-                    [request, event, generation = *generation, begin, timestamp_ns](
+                PublishSlamStatus("LOCALIZING", "saved-map localization queued", timestamp_ns);
+                session_->Relocalize(job,
+                    [request, event, generation = *generation, begin, timestamp_ns,
+                        tracking_from_body = frame->tracking_from_body](
                         localization::LocalizationOutcome result)
                     {
                         LocalizationCompletion completion;
                         completion.elapsed_ms = std::chrono::duration<double, std::milli>(
                             std::chrono::steady_clock::now() - begin)
                                                     .count();
-                        completion.detail = operation_detail(result.status, result.error);
+                        completion.detail = OperationDetail(result.status, result.error);
                         try
                         {
-                            if (result.status == localization::OperationStatus::Succeeded)
+                            if (result.status == localization::OperationStatus::kSucceeded)
                             {
                                 if (result.source_timestamp_ns != timestamp_ns)
                                     throw std::runtime_error(
                                         "Localization result does not match the "
                                         "observation timestamp");
-                                if (!result.map_from_tracking)
+                                if (result.map_from_tracking)
+                                    completion.map_from_tracking =
+                                        RobotVioNode::LocalizationPose(*result.map_from_tracking);
+                                else if (result.map_from_body && tracking_from_body)
+                                {
+                                    completion.external_alignment = true;
+                                    completion.map_from_tracking =
+                                        RobotVioNode::LocalizationPose(*result.map_from_body) *
+                                        tracking_from_body->inverse();
+                                }
+                                else if (result.map_from_body)
+                                {
+                                    completion.requires_new_tracking = true;
+                                }
+                                else
                                     throw std::runtime_error(
                                         "Localization result has no tracking-to-map alignment");
-                                completion.map_from_tracking =
-                                    RobotVioNode::localization_pose(*result.map_from_tracking);
-                                completion.success = true;
+                                completion.success = !completion.requires_new_tracking;
                                 completion.detail = "saved-map localization succeeded";
                             }
                         }
@@ -1408,11 +1266,11 @@ private:
                         {
                             completion.detail = error.what();
                         }
-                        if (request->complete(generation, std::move(completion)))
+                        if (request->Complete(generation, std::move(completion)))
                             if (auto ready = event.lock())
                                 try
                                 {
-                                    ready->trigger();
+                                    ready->Trigger();
                                 }
                                 catch (const std::exception&)
                                 {
@@ -1427,38 +1285,73 @@ private:
             }
             catch (...)
             {
-                localization_request_->cancel();
+                localization_request_->Cancel();
                 throw;
             }
         }
         catch (const std::exception& error)
         {
-            publish_slam_status("FAILED", error.what(), timestamp_ns);
+            PublishSlamStatus("FAILED", error.what(), timestamp_ns);
         }
     }
 
-    void process_localization_completion()
+    void ProcessLocalizationCompletion()
     {
-        std::shared_lock<std::shared_mutex> session_lock(session_mutex_);
-        const auto completion = localization_request_->take();
+        std::unique_lock<std::shared_mutex> session_lock(session_mutex_);
+        const auto completion = localization_request_->Take();
         if (!completion || !enabled_.load() || !session_ || !slam_enabled_)
             return;
+        if (completion->requires_new_tracking)
+        {
+            if (last_tracking_mode_ == "LOST" && !slam_map_load_directory_.empty() &&
+                !replay_ack_pub_ && !recovery_attempted_)
+            {
+                recovery_attempted_ = true;
+                enabled_.store(false);
+                ClearTrackingSession();
+                try
+                {
+                    session_ =
+                        std::make_unique<localization::Session>(rig_config_, session_options_);
+                    session_start_ns_ = now().nanoseconds();
+                    enabled_.store(true);
+                    PublishTrackingMode("WAIT");
+                    PublishSlamStatus("WAITING",
+                        "verified map observation; restarting local tracking",
+                        completion->timestamp_ns);
+                    if (slam_readiness_event_)
+                        slam_readiness_event_->Trigger();
+                }
+                catch (const std::exception& error)
+                {
+                    PublishTrackingMode("ERROR");
+                    PublishSlamStatus("FAILED", error.what(), completion->timestamp_ns);
+                }
+            }
+            else
+                PublishSlamStatus("WAITING",
+                    "verified observation; waiting for paired tracking pose",
+                    completion->timestamp_ns);
+            return;
+        }
         if (completion->success)
         {
             map_from_odom_ = completion->map_from_tracking;
+            external_alignment_ = completion->external_alignment;
+            recovery_attempted_ = false;
             localized_ = true;
             // Existing local-world history must never be retagged as map poses.
             slam_trajectory_poses_.clear();
             slam_trajectory_published_ = false;
-            localization_history_->clear();
+            localization_history_->Clear();
             if (publish_map_to_odom_tf_)
-                publish_map_transform(last_image_timestamp_ns_);
+                PublishMapTransform(last_image_timestamp_ns_);
         }
-        publish_slam_status(completion->success ? "LOCALIZED" : "FAILED", completion->detail,
+        PublishSlamStatus(completion->success ? "LOCALIZED" : "FAILED", completion->detail,
             completion->timestamp_ns, completion->elapsed_ms);
     }
 
-    void publish_map_transform(std::int64_t timestamp_ns)
+    void PublishMapTransform(std::int64_t timestamp_ns)
     {
         if (!localized_ || timestamp_ns <= 0)
             return;
@@ -1477,11 +1370,12 @@ private:
         tf_broadcaster_->sendTransform(transform);
     }
 
-    void finalize_slam_map() noexcept
+    void FinalizeSlamMap() noexcept
     {
         if (slam_map_save_directory_.empty() || slam_save_attempted_ || !session_ || !slam_enabled_)
             return;
         slam_save_attempted_ = true;
+
         struct SaveState
         {
             std::mutex mutex;
@@ -1490,23 +1384,21 @@ private:
             std::string detail;
             std::vector<localization::TimedPose> poses;
         };
+
         const auto state = std::make_shared<SaveState>();
         bool owns_directory = false;
         try
         {
-            if (!std::filesystem::create_directory(slam_map_save_directory_))
-                throw std::runtime_error("SLAM save directory is no longer fresh");
-            owns_directory = true;
             if (tracked_frames_ == 0)
                 throw std::runtime_error("Cannot save an empty SLAM session");
-            session_->save_map(localization::MapExportRequest{slam_map_save_directory_},
+            session_->SaveMap(localization::MapExportRequest{slam_map_save_directory_},
                 [state](localization::SaveOutcome result)
                 {
                     std::lock_guard<std::mutex> lock(state->mutex);
                     if (state->canceled || state->done)
                         return;
-                    state->success = result.status == localization::OperationStatus::Succeeded;
-                    state->detail = operation_detail(result.status, result.error);
+                    state->success = result.status == localization::OperationStatus::kSucceeded;
+                    state->detail = OperationDetail(result.status, result.error);
                     if (state->success)
                     {
                         state->poses = std::move(result.trajectory);
@@ -1530,6 +1422,8 @@ private:
             }
             if (!state->success)
                 throw std::runtime_error(state->detail);
+            // The SDK creates and publishes the destination during save_map.
+            owns_directory = true;
             std::ofstream output(
                 std::filesystem::path(slam_map_save_directory_) / "slam_poses.csv");
             output << "timestamp_ns,tx,ty,tz,qx,qy,qz,qw\n" << std::setprecision(17);
@@ -1538,7 +1432,7 @@ private:
             {
                 if (stamped.timestamp_ns <= previous)
                     throw std::runtime_error("SLAM snapshot timestamps must strictly increase");
-                (void)localization_pose(stamped.pose);
+                (void)LocalizationPose(stamped.pose);
                 previous = stamped.timestamp_ns;
                 output << stamped.timestamp_ns;
                 for (auto value : stamped.pose.translation_m)
@@ -1563,7 +1457,7 @@ private:
         try
         {
             if (!owns_directory)
-                return; // Do not write into an unrelated newly created directory.
+                return;  // Do not write into an unrelated newly created directory.
             // JSON is emitted explicitly; YAML::Dump is not JSON serialization.
             std::ofstream output(
                 std::filesystem::path(slam_map_save_directory_) / "slam_save_summary.json");
@@ -1571,8 +1465,8 @@ private:
                     << ",\"pose_count\":" << state->poses.size()
                     << ",\"tracked_frames\":" << tracked_frames_ << ",\"complete_pose_history\":"
                     << (state->poses.size() == tracked_frames_ ? "true" : "false")
-                    << ",\"world_frame\":" << json_quote(slam_map_frame_)
-                    << ",\"detail\":" << json_quote(state->detail)
+                    << ",\"world_frame\":" << JsonQuote(slam_map_frame_)
+                    << ",\"detail\":" << JsonQuote(state->detail)
                     << ",\"pose_snapshot\":\"owned trajectory from completed map export\"}\n";
             output.close();
             if (!output)
@@ -1584,12 +1478,12 @@ private:
         }
     }
 
-    void publish_replay_error(const std::string& reason)
+    void PublishReplayError(const std::string& reason)
     {
         replay_failed_ = true;
         {
             std::lock_guard<std::mutex> lock(stereo_pending_mutex_);
-            pending_stereo_.reset();
+            pending_stereo_.Reset();
         }
         replay_left_.reset();
         replay_right_.reset();
@@ -1599,7 +1493,7 @@ private:
         replay_ack_pub_->publish(message);
     }
 
-    void replay_pause_callback(const std_msgs::msg::Bool::ConstSharedPtr& message)
+    void ReplayPauseCallback(const std_msgs::msg::Bool::ConstSharedPtr& message)
     {
         if (replay_failed_)
             return;
@@ -1624,7 +1518,7 @@ private:
         replay_deadline_ = std::chrono::steady_clock::now() + replay_timeout_;
     }
 
-    void replay_image(const Frame::ConstSharedPtr& frame, bool left)
+    void ReplayImage(const Frame::ConstSharedPtr& frame, bool left)
     {
         if (replay_failed_)
             return;
@@ -1642,45 +1536,45 @@ private:
                 static_cast<std::int64_t>(frame->header.stamp.sec) * 1000000000LL +
                     frame->header.stamp.nanosec};
             if (replay_position_ >= replay_keys_.size())
-                throw std::runtime_error("unexpected descriptor after manifest end: " + key.text());
+                throw std::runtime_error("unexpected descriptor after manifest end: " + key.Text());
             if (!(key == replay_keys_[replay_position_]))
                 throw std::runtime_error("unexpected/missing target: expected " +
-                    replay_keys_[replay_position_].text() + " received " + key.text());
+                    replay_keys_[replay_position_].Text() + " received " + key.Text());
             auto& slot = left ? replay_left_ : replay_right_;
             if (slot || replay_pair_pending_)
-                throw std::runtime_error("duplicate or overlapping target: " + key.text());
+                throw std::runtime_error("duplicate or overlapping target: " + key.Text());
             slot = frame;
             if (replay_left_ && replay_right_)
             {
                 replay_pair_pending_ = true;
-                stereo_callback(replay_left_, replay_right_);
+                StereoCallback(replay_left_, replay_right_);
                 replay_left_.reset();
                 replay_right_.reset();
             }
         }
         catch (const std::exception& error)
         {
-            publish_replay_error(error.what());
+            PublishReplayError(error.what());
         }
         catch (...)
         {
-            publish_replay_error("unknown image enqueue exception");
+            PublishReplayError("unknown image enqueue exception");
         }
     }
 
-    void record_frame(const FrameRecord& record)
+    void RecordFrame(const FrameRecord& record)
     {
-        if (frame_recorder_ && !frame_recorder_->enqueue(record))
+        if (frame_recorder_ && !frame_recorder_->Enqueue(record))
         {
             replay_record_failed_ = true;
             RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000,
                 "VIO recording incomplete: dropped=%lu write_failed=%s",
-                static_cast<unsigned long>(frame_recorder_->dropped()),
-                frame_recorder_->failed() ? "true" : "false");
+                static_cast<unsigned long>(frame_recorder_->Dropped()),
+                frame_recorder_->Failed() ? "true" : "false");
         }
     }
 
-    void imu_callback(const sensor_msgs::msg::Imu::ConstSharedPtr message)
+    void ImuCallback(const sensor_msgs::msg::Imu::ConstSharedPtr message)
     {
         if (!enabled_.load())
             return;
@@ -1703,7 +1597,7 @@ private:
         std::int64_t timestamp_ns;
         try
         {
-            timestamp_ns = imu_time_alignment_.imu_to_camera(raw_timestamp_ns);
+            timestamp_ns = imu_time_alignment_.ImuToCamera(raw_timestamp_ns);
         }
         catch (const std::exception& error)
         {
@@ -1732,6 +1626,11 @@ private:
                 return;
             }
             last_imu_timestamp_ = timestamp_ns;
+            if (rotation_bridge_enabled_ && !replay_ack_pub_)
+            {
+                rotation_history_.Append(timestamp_ns, sample.angular_velocity.x(),
+                    sample.angular_velocity.y(), sample.angular_velocity.z());
+            }
             imu_history_.push_back(sample);
             pending_imu_.push_back(sample);
             const float acceleration_error = std::abs(sample.acceleration.norm() - kGravityMps2);
@@ -1772,17 +1671,30 @@ private:
         PropagatedState state;
         {
             std::lock_guard<std::mutex> lock(propagation_mutex_);
-            propagator_.integrate(sample);
-            state = propagator_.state();
+            propagator_.Integrate(sample);
+            state = propagator_.GetState();
         }
         if (state.valid)
         {
-            ++propagated_samples_;
-            publish_propagated_pose(state);
+            const std::int64_t reset_ns = propagation_reset_ns_.load(std::memory_order_relaxed);
+            const bool fresh = reset_ns != 0 && sample.timestamp_ns >= reset_ns &&
+                (propagation_max_age_ms_ <= 0.0 ||
+                    static_cast<double>(sample.timestamp_ns - reset_ns) <=
+                        propagation_max_age_ms_ * 1.0e6);
+            if (fresh)
+            {
+                ++propagated_samples_;
+                PublishPropagatedPose(state);
+            }
+            else
+            {
+                ++propagated_stale_samples_;
+            }
         }
         RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 2000,
-            "imu samples=%" PRIu64 " propagated=%" PRIu64, imu_samples_, propagated_samples_);
-        wake_ready_stereo();
+            "imu samples=%" PRIu64 " propagated=%" PRIu64 " stale=%" PRIu64, imu_samples_,
+            propagated_samples_, propagated_stale_samples_);
+        WakeReadyStereo();
         if (replay_imu_ack_pub_)
         {
             std_msgs::msg::String ack;
@@ -1791,31 +1703,31 @@ private:
         }
     }
 
-    bool stereo_ready_locked() const
+    bool IsStereoReadyLocked() const
     {
-        if (!pending_stereo_)
-        {
+        if (pending_stereo_.adaptive.IsReady())
+            return last_imu_timestamp_ >= pending_stereo_.adaptive.LatestStampNs();
+        if (!pending_stereo_.single)
             return false;
-        }
-        const auto& stamp = pending_stereo_->left->header.stamp;
+        const auto& stamp = pending_stereo_.single->left->header.stamp;
         const auto timestamp = static_cast<std::int64_t>(stamp.sec) * 1000000000LL + stamp.nanosec;
         return !use_imu_ || last_imu_timestamp_ >= timestamp;
     }
 
-    void wake_ready_stereo()
+    void WakeReadyStereo()
     {
         bool ready;
         {
             std::scoped_lock lock(stereo_pending_mutex_, imu_mutex_);
-            ready = stereo_ready_locked();
+            ready = IsStereoReadyLocked();
         }
         if (ready)
         {
-            tracking_event_->trigger();
+            tracking_event_->Trigger();
         }
     }
 
-    void process_ready_stereo()
+    void ProcessReadyStereo()
     {
         if (!enabled_.load())
             return;
@@ -1825,17 +1737,50 @@ private:
         if (replay_ack_pub_ && replay_imu_overflow_.load())
         {
             if (!replay_failed_)
-                publish_replay_error("pending IMU capacity exceeded");
+                PublishReplayError("pending IMU capacity exceeded");
             return;
         }
         std::unique_ptr<PendingStereo> frame;
+        bool bridge_selected = false;
+        std::unique_ptr<PendingStereo> retired_candidate;
         {
             std::scoped_lock lock(stereo_pending_mutex_, imu_mutex_);
-            if (!stereo_ready_locked())
-            {
+            if (!IsStereoReadyLocked())
                 return;
+            auto& queue = pending_stereo_.adaptive;
+            if (queue.IsReady())
+            {
+                queue.Refresh(rotation_history_);
+                auto result = queue.Take(std::chrono::steady_clock::now());
+                bridge_selected = result.bridge;
+                frame = std::move(result.selected.pair);
+                retired_candidate = std::move(result.retired.pair);
             }
-            frame = std::move(pending_stereo_);
+            else
+            {
+                frame = std::move(pending_stereo_.single);
+            }
+        }
+        // A selected bridge leaves the newest import pending. Recheck its
+        // IMU coverage after ProcessStereo, not on the next image callback.
+        retired_candidate.reset();
+        // Pair the actual dequeue with the return of ProcessStereo. Neither
+        // event implies fusion; correlate the same stamp with SDK metrics.
+        const bool trace_dispatch = !replay_ack_pub_ &&
+            rcutils_logging_logger_is_enabled_for(
+                get_logger().get_name(), RCUTILS_LOG_SEVERITY_DEBUG);
+        const auto dispatch_start = trace_dispatch ? std::chrono::steady_clock::now()
+                                                    : std::chrono::steady_clock::time_point{};
+        if (trace_dispatch)
+        {
+            const auto& stamp = frame->left->header.stamp;
+            RCLCPP_DEBUG(get_logger(),
+                "VIO_QUEUE take frame=%u stamp=%d.%09u steady_ns=%lld bridge=%d",
+                frame->left->frame_index, stamp.sec, stamp.nanosec,
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    dispatch_start.time_since_epoch())
+                        .count()),
+                static_cast<int>(bridge_selected));
         }
         bool track_attempted = false;
         bool track_error_recorded = false;
@@ -1844,6 +1789,20 @@ private:
         {
             // Preserve realtime exception handling, including propagation of unknown errors.
             ProcessStereo(*frame, track_attempted, track_error_recorded, failure);
+            if (bridge_selected)
+                WakeReadyStereo();
+            if (trace_dispatch)
+            {
+                const auto& stamp = frame->left->header.stamp;
+                RCLCPP_DEBUG(get_logger(),
+                    "VIO_QUEUE return frame=%u stamp=%d.%09u elapsed_us=%lld attempted=%d "
+                    "error_recorded=%d",
+                    frame->left->frame_index, stamp.sec, stamp.nanosec,
+                    static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - dispatch_start)
+                            .count()),
+                    static_cast<int>(track_attempted), static_cast<int>(track_error_recorded));
+            }
             return;
         }
         try
@@ -1862,21 +1821,20 @@ private:
         // Enqueue/write failure below still takes precedence over acknowledgement.
         if (track_error_recorded)
             failure.clear();
-        frame.reset(); // Release both imports before acknowledging the producer.
+        frame.reset();  // Release both imports before acknowledging the producer.
         if (replay_ack_pub_)
         {
             if (replay_imu_overflow_.load())
                 failure = "pending IMU capacity exceeded";
-            if (replay_record_failed_ || (frame_recorder_ && frame_recorder_->failed()))
+            if (replay_record_failed_ || (frame_recorder_ && frame_recorder_->Failed()))
                 failure = "Track record enqueue/write failed";
             if (!failure.empty() || !track_attempted)
             {
-                publish_replay_error(
-                    failure.empty() ? "processing returned before Track" : failure);
+                PublishReplayError(failure.empty() ? "processing returned before Track" : failure);
                 return;
             }
             std_msgs::msg::String ack;
-            ack.data = replay_keys_.at(replay_position_).text();
+            ack.data = replay_keys_.at(replay_position_).Text();
             ++replay_position_;
             replay_pair_pending_ = false;
             replay_deadline_ = std::chrono::steady_clock::now() + replay_timeout_;
@@ -1884,7 +1842,7 @@ private:
         }
     }
 
-    void stereo_callback(const Frame::ConstSharedPtr& left, const Frame::ConstSharedPtr& right)
+    void StereoCallback(const Frame::ConstSharedPtr& left, const Frame::ConstSharedPtr& right)
     {
         if (!enabled_.load())
             return;
@@ -1899,7 +1857,7 @@ private:
         {
             if (replay_ack_pub_)
             {
-                publish_replay_error("mismatched stereo pair");
+                PublishReplayError("mismatched stereo pair");
                 return;
             }
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
@@ -1912,18 +1870,51 @@ private:
             // Retain real VB references, not just descriptors, while waiting for IMU.
             auto frame =
                 std::make_unique<PendingStereo>(left, right, dma_import_audit_, get_logger());
+            const bool trace_enqueue = !replay_ack_pub_ &&
+                rcutils_logging_logger_is_enabled_for(
+                    get_logger().get_name(), RCUTILS_LOG_SEVERITY_DEBUG);
+            std::chrono::steady_clock::time_point queued_at{};
+            if (rotation_bridge_enabled_ && use_imu_ && !replay_ack_pub_)
+            {
+                std::scoped_lock lock(stereo_pending_mutex_, imu_mutex_);
+                queued_at = std::chrono::steady_clock::now();
+                auto& queue = pending_stereo_.adaptive;
+                queue.Refresh(rotation_history_);
+                auto retired =
+                    queue.Push({std::move(frame), stamp, queued_at, rotation_history_.At(stamp)});
+                frame = std::move(retired.pair);
+            }
+            else
             {
                 std::lock_guard<std::mutex> lock(stereo_pending_mutex_);
                 if (replay_ack_pub_ && pending_stereo_)
                     throw std::runtime_error("replay cannot replace a pending target");
-                pending_stereo_.swap(frame); // At most one waiting stereo pair.
+                pending_stereo_.single.swap(frame);
+                if (trace_enqueue)
+                    queued_at = std::chrono::steady_clock::now();
             }
-            wake_ready_stereo();
+            // Copy metadata only. Do not retain a displaced DMA import while
+            // logging or waking the worker. Frame index zero is valid.
+            const bool replaced = static_cast<bool>(frame);
+            const auto retired_index = replaced ? frame->left->frame_index : 0u;
+            frame.reset();
+            WakeReadyStereo();
+            if (trace_enqueue)
+            {
+                RCLCPP_DEBUG(get_logger(),
+                    "VIO_QUEUE enqueue frame=%u stamp=%d.%09u steady_ns=%lld replaced=%d "
+                    "retired_frame=%u",
+                    left->frame_index, left->header.stamp.sec, left->header.stamp.nanosec,
+                    static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        queued_at.time_since_epoch())
+                            .count()),
+                    static_cast<int>(replaced), retired_index);
+            }
         }
         catch (const std::exception& error)
         {
             if (replay_ack_pub_)
-                publish_replay_error(error.what());
+                PublishReplayError(error.what());
             else
                 RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000,
                     "VIO stereo enqueue failed: %s", error.what());
@@ -1941,7 +1932,7 @@ private:
         bool slam_pose_valid = false;
         try
         {
-            if (slam_enabled_)
+            if (slam_enabled_ && estimate.tracking_from_body)
             {
                 if (!frame_result.map_error.empty())
                     throw std::runtime_error(frame_result.map_error);
@@ -1950,30 +1941,33 @@ private:
                 slam_pose = *frame_result.map_pose;
                 slam_pose_valid = true;
                 const double slam_ms = frame_result.map_submit_ms;
-                update_map_metrics(slam_ms);
-                if (localized_ && !localization_request_->busy())
-                    map_from_odom_ = localization_pose(slam_pose) *
-                        localization_pose(*estimate.tracking_from_body).inverse();
-                if (slam_frame_recorder_ && !localization_request_->busy())
+                UpdateMapMetrics(slam_ms);
+                if (localized_ && external_alignment_)
+                    slam_pose =
+                        NativePose(map_from_odom_ * LocalizationPose(*estimate.tracking_from_body));
+                else if (localized_ && !localization_request_->IsBusy())
+                    map_from_odom_ = LocalizationPose(slam_pose) *
+                        LocalizationPose(*estimate.tracking_from_body).inverse();
+                if (slam_frame_recorder_ && !localization_request_->IsBusy())
                 {
                     FrameRecord record;
                     record.source_frame_index = left->frame_index;
                     record.image_timestamp_ns = record.estimate_timestamp_ns = timestamp_ns;
-                    record.status = FrameRecord::Status::Ok;
+                    record.status = FrameRecord::Status::kOk;
                     for (std::size_t i = 0; i < 3; ++i)
                         record.translation[i] = slam_pose.translation_m[i];
                     for (std::size_t i = 0; i < 4; ++i)
                         record.quaternion_xyzw[i] = slam_pose.orientation_xyzw[i];
                     record.track_duration_ms = slam_ms;
-                    if (!slam_frame_recorder_->enqueue(record))
+                    if (!slam_frame_recorder_->Enqueue(record))
                         RCLCPP_ERROR(get_logger(), "SLAM live frame recording failed/dropped");
                 }
             }
-            if (slam_pose_valid && !localization_request_->busy())
+            if (slam_pose_valid && !localization_request_->IsBusy())
             {
-                publish_slam_pose(timestamp_ns, slam_pose);
+                PublishSlamPose(timestamp_ns, slam_pose);
                 if (publish_map_to_odom_tf_)
-                    publish_map_transform(estimate.timestamp_ns);
+                    PublishMapTransform(estimate.timestamp_ns);
             }
             if (localization_history_ && !localized_)
             {
@@ -1981,17 +1975,19 @@ private:
                 try
                 {
                     const auto pixels = static_cast<std::uint64_t>(left->width) * left->height;
-                    if (pixels > localization_history_->maximum_bytes() / 2)
+                    if (pixels > localization_history_->MaximumBytes() / 2)
                         throw std::runtime_error(
                             "Stereo pair exceeds localization history byte limit");
                     LocalizationStereo saved;
                     saved.timestamp_ns = timestamp_ns;
                     saved.source_frame_index = left->frame_index;
+                    if (estimate.tracking_from_body && estimate.timestamp_ns == timestamp_ns)
+                        saved.tracking_from_body = LocalizationPose(*estimate.tracking_from_body);
                     saved.width = left->width;
                     saved.height = left->height;
-                    saved.left = frame.left_buffer.copy_y(*left);
-                    saved.right = frame.right_buffer.copy_y(*frame.right);
-                    if (!localization_history_->push(std::move(saved)))
+                    saved.left = frame.left_buffer.CopyY(*left);
+                    saved.right = frame.right_buffer.CopyY(*frame.right);
+                    if (!localization_history_->Push(std::move(saved)))
                         throw std::runtime_error("Localization history rejected stereo pair");
                     const double copy_ms = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - copy_start)
@@ -2002,12 +1998,21 @@ private:
                 }
                 catch (const std::exception& error)
                 {
-                    publish_slam_status("FAILED", error.what(), timestamp_ns);
+                    PublishSlamStatus("FAILED", error.what(), timestamp_ns);
                 }
             }
         }
         catch (const std::exception& error)
         {
+            const auto failures = optional_work_failures_.fetch_add(1) + 1;
+            if (failures == 1 || failures % 20 == 0)
+            {
+                // A silent catch used to leave the last pose on display while
+                // the optional work kept failing; surface it instead.
+                PublishSlamStatus("DEGRADED",
+                    std::string("optional SLAM/localization work failed (") +
+                        std::to_string(failures) + " times): " + error.what());
+            }
             RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000,
                 "Optional SLAM/localization work failed: %s", error.what());
             // This is not a native localization completion. Preserve the
@@ -2038,14 +2043,14 @@ private:
                 static_cast<int>(left->height) != expected_image_height_)
             {
                 throw std::runtime_error("stereo descriptor size does not match the "
-                                            "configured Kalibr scale");
+                                        "configured Kalibr scale");
             }
             const std::int64_t timestamp_ns =
                 static_cast<std::int64_t>(left->header.stamp.sec) * 1000000000LL +
                 static_cast<std::int64_t>(left->header.stamp.nanosec);
             std::vector<localization::InputImage> images;
-            images.push_back(make_image(left_buffer.address(), *left, timestamp_ns, 0));
-            images.push_back(make_image(right_buffer.address(), *right, timestamp_ns, 1));
+            images.push_back(MakeImage(left_buffer.Address(), *left, timestamp_ns, 0));
+            images.push_back(MakeImage(right_buffer.Address(), *right, timestamp_ns, 1));
 
             const auto start = std::chrono::steady_clock::now();
             localization::TrackingResult frame_result;
@@ -2086,7 +2091,7 @@ private:
                             sample.acceleration.y(), sample.acceleration.z()};
                         measurement.angular_velocity_rad_s = {sample.angular_velocity.x(),
                             sample.angular_velocity.y(), sample.angular_velocity.z()};
-                        session_->submit_imu(measurement);
+                        session_->SubmitImu(measurement);
                         last_registered_imu_timestamp_ = sample.timestamp_ns;
                     }
                     catch (const std::exception& error)
@@ -2104,31 +2109,32 @@ private:
                 try
                 {
                     track_attempted = true;
-                    frame_result = session_->process(images);
+                    frame_result = session_->Process(images);
                     estimate = frame_result.image_pose;
                     frame_diagnostics = frame_result.diagnostics;
                 }
                 catch (...)
                 {
-                    feature_diagnostics_.reset();
+                    feature_diagnostics_.Reset();
                     record.track_duration_ms = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - track_start)
                                                     .count();
-                    record_frame(record);
+                    RecordFrame(record);
                     track_error_recorded = true;
-                    publish_tracking_mode("ERROR", left->frame_index, timestamp_ns);
+                    PublishTrackingMode("ERROR", left->frame_index, timestamp_ns);
                     throw;
                 }
                 const auto track_end = std::chrono::steady_clock::now();
-                publish_tracking_mode(
-                    tracking_mode_label(estimate.tracking_from_body.has_value(), use_imu_,
-                        use_imu_ && estimate.tracking_from_body && frame_result.imu_fusion_active),
+                PublishTrackingMode(
+                    TrackingModeLabel(estimate.tracking_from_body.has_value(), use_imu_,
+                        use_imu_ && estimate.tracking_from_body && frame_result.imu_fusion_active,
+                        frame_result.imu.has_value(), frame_result.visual_only_fallback),
                     left->frame_index, timestamp_ns);
                 if (frame_recorder_)
                 {
                     record.estimate_timestamp_ns = estimate.timestamp_ns;
-                    record.status = estimate.tracking_from_body ? FrameRecord::Status::Ok
-                                                                : FrameRecord::Status::InvalidPose;
+                    record.status = estimate.tracking_from_body ? FrameRecord::Status::kOk
+                                                                : FrameRecord::Status::kInvalidPose;
                     if (estimate.tracking_from_body)
                     {
                         const auto& pose = *estimate.tracking_from_body;
@@ -2139,22 +2145,22 @@ private:
                     }
                     record.track_duration_ms =
                         std::chrono::duration<double, std::milli>(track_end - track_start).count();
-                    record_frame(record);
+                    RecordFrame(record);
                 }
                 if (publish_features_ &&
                     (estimate.tracking_from_body || publish_frame_diagnostics_))
                 {
-                    observations = session_->features(0);
+                    observations = session_->GetFeatures(0);
                 }
                 if (publish_pose_inputs_)
                 {
-                    pose_input_observations = session_->pose_inputs(0);
+                    pose_input_observations = session_->GetPoseInputs(0);
                 }
                 last_image_timestamp_ns_ = timestamp_ns;
                 const auto reset_start = std::chrono::steady_clock::now();
                 if (use_imu_ && estimate.tracking_from_body)
                 {
-                    reset_propagator(timestamp_ns, *estimate.tracking_from_body, frame_result);
+                    ResetPropagator(timestamp_ns, *estimate.tracking_from_body, frame_result);
                 }
                 const auto reset_end = std::chrono::steady_clock::now();
                 const double track_ms =
@@ -2175,29 +2181,68 @@ private:
                     .count();
             if (publish_pose_inputs_)
             {
-                publish_features(pose_input_pub_, timestamp_ns, left->frame_index, left->width,
+                PublishFeatures(pose_input_pub_, timestamp_ns, left->frame_index, left->width,
                     left->height, pose_input_observations, nullptr,
                     estimate.tracking_from_body.has_value(), true);
             }
             if (publish_frame_diagnostics_)
-                publish_features(feature_pub_, timestamp_ns, left->frame_index, left->width,
+                PublishFeatures(feature_pub_, timestamp_ns, left->frame_index, left->width,
                     left->height, observations, &frame_diagnostics,
                     estimate.tracking_from_body.has_value());
             if (!estimate.tracking_from_body)
             {
+                if (localization_history_)
+                {
+                    if (localized_)
+                    {
+                        localized_ = false;
+                        localization_history_->Clear();
+                        PublishSlamStatus("WAITING",
+                            "tracking lost; requesting saved-map localization", timestamp_ns);
+                    }
+                    HandleSlamResult(frame, timestamp_ns, frame_result);
+                    PublishLocalizationImage(frame);
+                }
+                const auto session_status = session_->GetStatus();
+                const double imu_gap_ms = (session_status.last_imu_sample_timestamp_ns &&
+                                                session_status.latest_image_timestamp_ns)
+                    ? 1e-6 *
+                        static_cast<double>(*session_status.last_imu_sample_timestamp_ns -
+                            *session_status.latest_image_timestamp_ns)
+                    : std::numeric_limits<double>::quiet_NaN();
+                ++lost_frames_;
+                ++lost_reasons_[LocalReasonLabel(session_status.local_reason)];
+                if (lost_frames_ % 300 == 0)
+                {
+                    std::string summary;
+                    for (const auto& entry : lost_reasons_)
+                        summary += " " + entry.first + "=" + std::to_string(entry.second);
+                    RCLCPP_INFO(get_logger(),
+                        "VIO_LOST_STATS lost=%lu tracked=%lu reset_id=%lu world_epoch=%u "
+                        "excitation_t=%.3fm excitation_r=%.3frad reasons:%s",
+                        static_cast<unsigned long>(lost_frames_),
+                        static_cast<unsigned long>(tracked_frames_),
+                        static_cast<unsigned long>(session_status.local_reset_id),
+                        session_status.world_epoch, session_status.excitation_translation_m,
+                        session_status.excitation_rotation_rad, summary.c_str());
+                }
                 RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-                    "spacemit_vslam returned invalid pose for frame=%u (%.2f ms)",
-                    left->frame_index, elapsed_ms);
+                    "spacemit_vslam returned invalid pose for frame=%u (%.2f ms) reason=%s "
+                    "imu_gap=%.1fms",
+                    left->frame_index, elapsed_ms, LocalReasonLabel(session_status.local_reason),
+                    imu_gap_ms);
                 return;
             }
 
             // Preserve a valid local pose even if the Session map update failed.
             // Saved-map failures and history copies must not skip this publication.
-            publish_image_pose(estimate, left->frame_index);
+            PublishImagePose(estimate, left->frame_index);
+            if (estimate.timestamp_ns == timestamp_ns)
+                PublishLocalizationImage(frame);
             if (publish_features_ && !publish_frame_diagnostics_)
             {
-                publish_features(feature_pub_, estimate.timestamp_ns, left->frame_index,
-                    left->width, left->height, observations, nullptr, true);
+                PublishFeatures(feature_pub_, estimate.timestamp_ns, left->frame_index, left->width,
+                    left->height, observations, nullptr, true);
             }
             ++tracked_frames_;
 
@@ -2209,13 +2254,13 @@ private:
         catch (const std::exception& error)
         {
             failure = error.what();
-            publish_tracking_mode("ERROR");
+            PublishTrackingMode("ERROR");
             RCLCPP_ERROR_THROTTLE(
                 get_logger(), *get_clock(), 2000, "VIO stereo callback failed: %s", error.what());
         }
     }
 
-    void publish_tracking_mode(
+    void PublishTrackingMode(
         const char* mode, std::uint32_t frame = 0, std::int64_t timestamp_ns = 0)
     {
         // Called by serialized stereo work, or with exclusive session ownership
@@ -2231,7 +2276,7 @@ private:
         }
     }
 
-    localization::InputImage make_image(const std::uint8_t* address, const Frame& message,
+    localization::InputImage MakeImage(const std::uint8_t* address, const Frame& message,
         std::int64_t timestamp_ns, std::uint32_t camera_index) const
     {
         localization::InputImage image;
@@ -2245,13 +2290,73 @@ private:
         return image;
     }
 
-    void publish_image_pose(const localization::PoseEstimate& estimate, std::uint32_t frame_index)
+    // --- 坐标系连续性：检测 local_reset_id 跳变并累积 SE3 变换 ---
+    // Applies the origin remap to one raw local pose in place, so the visual
+    // pose publication and the IMU propagator seed share one world frame.
+    // Applying it twice to the same raw pose in one frame is idempotent.
+    void RemapWorldPose(Eigen::Quaternionf& q, Eigen::Vector3f& t)
+    {
+        const auto status = session_->GetStatus();
+        const std::uint64_t cur_reset_id = status.local_reset_id;
+        if (!world_offset_ready_)
+        {
+            last_local_reset_id_ = cur_reset_id;
+            world_offset_q_ = Eigen::Quaternionf::Identity();
+            world_offset_t_ = Eigen::Vector3f::Zero();
+            world_offset_ready_ = true;
+        }
+        else if (cur_reset_id != last_local_reset_id_)
+        {
+            // 坐标原点发生重置：令新偏移使轨迹连续
+            // new_q = prev_global_q * raw_q^-1
+            // new_t = prev_global_t - new_q * raw_t
+            const Eigen::Quaternionf new_q = prev_global_q_ * q.conjugate();
+            const Eigen::Vector3f new_t = prev_global_t_ - new_q * t;
+            world_offset_q_ = new_q;
+            world_offset_t_ = new_t;
+            RCLCPP_WARN(get_logger(),
+                "VIO local_reset_id %lu->%lu: pose origin remapped for trajectory continuity",
+                static_cast<unsigned long>(last_local_reset_id_),
+                static_cast<unsigned long>(cur_reset_id));
+            last_local_reset_id_ = cur_reset_id;
+        }
+        const Eigen::Quaternionf global_q = world_offset_q_ * q;
+        const Eigen::Vector3f global_t = world_offset_q_ * t + world_offset_t_;
+        q = global_q;
+        t = global_t;
+        prev_global_q_ = global_q;
+        prev_global_t_ = global_t;
+    }
+
+    void PublishImagePose(const localization::PoseEstimate& estimate, std::uint32_t frame_index)
     {
         nav_msgs::msg::Odometry message;
         message.header.stamp = rclcpp::Time(estimate.timestamp_ns);
         message.header.frame_id = world_frame_;
         message.child_frame_id = rig_frame_;
-        fill_pose(message, *estimate.tracking_from_body);
+        FillPose(message, *estimate.tracking_from_body);
+
+        // --- 坐标系连续性：检测 local_reset_id 跳变并累积 SE3 变换 ---
+        {
+            Eigen::Quaternionf raw_q(static_cast<float>(message.pose.pose.orientation.w),
+                static_cast<float>(message.pose.pose.orientation.x),
+                static_cast<float>(message.pose.pose.orientation.y),
+                static_cast<float>(message.pose.pose.orientation.z));
+            Eigen::Vector3f raw_t(static_cast<float>(message.pose.pose.position.x),
+                static_cast<float>(message.pose.pose.position.y),
+                static_cast<float>(message.pose.pose.position.z));
+            RemapWorldPose(raw_q, raw_t);
+
+            message.pose.pose.position.x = static_cast<double>(raw_t.x());
+            message.pose.pose.position.y = static_cast<double>(raw_t.y());
+            message.pose.pose.position.z = static_cast<double>(raw_t.z());
+            message.pose.pose.orientation.x = static_cast<double>(raw_q.x());
+            message.pose.pose.orientation.y = static_cast<double>(raw_q.y());
+            message.pose.pose.orientation.z = static_cast<double>(raw_q.z());
+            message.pose.pose.orientation.w = static_cast<double>(raw_q.w());
+        }
+        // ---------------------------------------------------------------
+
         if (estimate.uncertainty)
         {
             const auto& matrix = estimate.uncertainty->matrix;
@@ -2264,7 +2369,7 @@ private:
                 "Pose uncertainty unavailable; publishing unknown covariance as NaN");
         }
         image_pose_pub_->publish(message);
-        publish_camera_transform(message);
+        PublishCameraTransform(message);
         geometry_msgs::msg::PoseStamped trajectory_pose;
         trajectory_pose.header = message.header;
         trajectory_pose.pose = message.pose.pose;
@@ -2286,10 +2391,54 @@ private:
             trajectory_published_ = true;
         }
         last_image_frame_index_ = frame_index;
-        publish_visualization(message);
+        PublishVisualization(message);
     }
 
-    void publish_camera_transform(const nav_msgs::msg::Odometry& message)
+    void PublishLocalizationImage(const PendingStereo& frame)
+    {
+        const bool left_wanted =
+            localization_image_pub_ && localization_image_pub_->get_subscription_count() > 0;
+        const bool right_wanted = localization_right_image_pub_ &&
+            localization_right_image_pub_->get_subscription_count() > 0;
+        if (!left_wanted && !right_wanted)
+            return;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_localization_image_publish_ < localization_image_period_)
+            return;
+        last_localization_image_publish_ = now;
+        try
+        {
+            if (left_wanted)
+            {
+                auto image = std::make_unique<sensor_msgs::msg::Image>();
+                image->header = frame.left->header;
+                image->height = frame.left->height;
+                image->width = frame.left->width;
+                image->encoding = sensor_msgs::image_encodings::MONO8;
+                image->step = image->width;
+                image->data = frame.left_buffer.CopyY(*frame.left);
+                localization_image_pub_->publish(std::move(image));
+            }
+            if (right_wanted)
+            {
+                auto image = std::make_unique<sensor_msgs::msg::Image>();
+                image->header = frame.right->header;
+                image->height = frame.right->height;
+                image->width = frame.right->width;
+                image->encoding = sensor_msgs::image_encodings::MONO8;
+                image->step = image->width;
+                image->data = frame.right_buffer.CopyY(*frame.right);
+                localization_right_image_pub_->publish(std::move(image));
+            }
+        }
+        catch (const std::exception& error)
+        {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                "Localization image copy/publication failed: %s", error.what());
+        }
+    }
+
+    void PublishCameraTransform(const nav_msgs::msg::Odometry& message)
     {
         geometry_msgs::msg::TransformStamped transform;
         transform.header = message.header;
@@ -2301,7 +2450,7 @@ private:
         tf_broadcaster_->sendTransform(transform);
     }
 
-    void publish_visualization(const nav_msgs::msg::Odometry& message)
+    void PublishVisualization(const nav_msgs::msg::Odometry& message)
     {
         const auto now = std::chrono::steady_clock::now();
         if (visualization_published_ &&
@@ -2381,7 +2530,7 @@ private:
         visualization_published_ = true;
     }
 
-    void publish_slam_pose(std::int64_t timestamp_ns, const localization::Pose& pose)
+    void PublishSlamPose(std::int64_t timestamp_ns, const localization::Pose& pose)
     {
         if (!slam_pose_pub_ || !slam_trajectory_pub_)
         {
@@ -2391,7 +2540,7 @@ private:
         message.header.stamp = rclcpp::Time(timestamp_ns);
         message.header.frame_id = localized_ ? slam_map_frame_ : slam_local_frame_;
         message.child_frame_id = rig_frame_;
-        fill_pose(message, pose);
+        FillPose(message, pose);
         slam_pose_pub_->publish(message);
 
         geometry_msgs::msg::PoseStamped trajectory_pose;
@@ -2402,10 +2551,10 @@ private:
         {
             slam_trajectory_poses_.pop_front();
         }
-        publish_slam_trajectory(message);
+        PublishSlamTrajectory(message);
     }
 
-    void publish_slam_trajectory(const nav_msgs::msg::Odometry& message)
+    void PublishSlamTrajectory(const nav_msgs::msg::Odometry& message)
     {
         const auto now = std::chrono::steady_clock::now();
         if (slam_trajectory_published_ &&
@@ -2422,17 +2571,17 @@ private:
         slam_trajectory_published_ = true;
     }
 
-    void update_map_metrics(double submit_ms)
+    void UpdateMapMetrics(double submit_ms)
     {
-        const auto diagnostics = session_->map_stats();
-        for (const auto& event : session_->loop_closures())
+        const auto diagnostics = session_->GetMapStats();
+        for (const auto& event : session_->GetLoopClosures())
             loop_closure_timestamps_.insert(event.timestamp_ns);
         RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 2000,
             "mapping submit=%.2fms correction_events=%zu diagnostic_metrics=%zu", submit_ms,
             loop_closure_timestamps_.size(), diagnostics.metrics.size());
     }
 
-    void publish_features(
+    void PublishFeatures(
         const rclcpp::Publisher<common::msg::FeaturePointArray>::SharedPtr& publisher,
         std::int64_t timestamp_ns, std::uint32_t frame_index, std::uint32_t image_width,
         std::uint32_t image_height,
@@ -2450,7 +2599,7 @@ private:
         message.image_height = image_height;
         if (diagnostics)
         {
-            feature_diagnostics_.populate(
+            feature_diagnostics_.Populate(
                 message, timestamp_ns, observations, *diagnostics, pose_valid);
             publisher->publish(message);
             return;
@@ -2478,7 +2627,7 @@ private:
         publisher->publish(message);
     }
 
-    void publish_propagated_pose(const PropagatedState& state)
+    void PublishPropagatedPose(const PropagatedState& state)
     {
         nav_msgs::msg::Odometry message;
         message.header.stamp = rclcpp::Time(state.timestamp_ns);
@@ -2495,10 +2644,12 @@ private:
         message.twist.twist.linear.x = velocity_rig.x();
         message.twist.twist.linear.y = velocity_rig.y();
         message.twist.twist.linear.z = velocity_rig.z();
+        // Dead-reckoned between visual updates; uncertainty is not modelled.
+        message.pose.covariance.fill(std::numeric_limits<double>::quiet_NaN());
         imu_pose_pub_->publish(message);
     }
 
-    void fill_pose(nav_msgs::msg::Odometry& message, const localization::Pose& pose) const
+    void FillPose(nav_msgs::msg::Odometry& message, const localization::Pose& pose) const
     {
         message.pose.pose.position.x = pose.translation_m[0];
         message.pose.pose.position.y = pose.translation_m[1];
@@ -2509,14 +2660,17 @@ private:
         message.pose.pose.orientation.w = pose.orientation_xyzw[3];
     }
 
-    void reset_propagator(std::int64_t timestamp_ns, const localization::Pose& pose,
+    void ResetPropagator(std::int64_t timestamp_ns, const localization::Pose& pose,
         const localization::TrackingResult& result)
     {
         const auto& imu_state = result.imu;
         const auto& gravity = result.gravity;
-        const Eigen::Quaternionf world_from_rig = quaternion_from_pose(pose);
-        const Eigen::Vector3f position = vector_from_pose(pose);
-        const auto rig_from_imu = rig_from_imu_rotation();
+        Eigen::Quaternionf world_from_rig = QuaternionFromPose(pose);
+        Eigen::Vector3f position = VectorFromPose(pose);
+        // Seed in the same origin-remapped world frame that /vio/pose/image
+        // publishes, so a local_reset_id jump cannot separate the two topics.
+        RemapWorldPose(world_from_rig, position);
+        const auto rig_from_imu = RigFromImuRotation();
 
         Eigen::Vector3f gravity_rig;
         Eigen::Vector3f velocity = Eigen::Vector3f::Zero();
@@ -2604,18 +2758,19 @@ private:
             imu_history = imu_history_;
         }
 
-        propagator_.reset(timestamp_ns, world_from_rig, position, velocity, gravity_world,
+        propagator_.Reset(timestamp_ns, world_from_rig, position, velocity, gravity_world,
             gyro_bias, accel_bias, rig_from_imu);
         for (const auto& sample : imu_history)
         {
             if (sample.timestamp_ns > timestamp_ns)
             {
-                propagator_.integrate(sample);
+                propagator_.Integrate(sample);
             }
         }
+        propagation_reset_ns_.store(timestamp_ns, std::memory_order_relaxed);
     }
 
-    Eigen::Matrix3f rig_from_imu_rotation() const
+    Eigen::Matrix3f RigFromImuRotation() const
     {
         // spacemit_vslam owns the parsed rig. The Kalibr convention uses the
         // left camera as the rig frame, so the extrinsic is cached at startup.
@@ -2642,8 +2797,13 @@ private:
     std::chrono::steady_clock::duration replay_timeout_{};
     rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
     rclcpp::CallbackGroup::SharedPtr stereo_callback_group_;
+    rclcpp::CallbackGroup::SharedPtr ingress_group_;
     rclcpp::CallbackGroup::SharedPtr imu_callback_group_;
     rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr image_pose_pub_;
+    rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr localization_image_pub_;
+    rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr localization_right_image_pub_;
+    std::chrono::milliseconds localization_image_period_{};
+    std::chrono::steady_clock::time_point last_localization_image_publish_{};
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr tracking_mode_pub_;
     std::string last_tracking_mode_;
     rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr imu_pose_pub_;
@@ -2660,12 +2820,26 @@ private:
     std::thread slam_graph_thread_;
     bool slam_ready_value_{false};
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr global_hint_sub_;
+    rclcpp::CallbackGroup::SharedPtr aliked_feature_callback_group_;
+    rclcpp::Subscription<common::msg::AlikedQuery>::SharedPtr aliked_feature_sub_;
+    std::mutex aliked_feature_mutex_;
+    std::condition_variable aliked_feature_condition_;
+    std::map<std::int64_t, common::msg::AlikedQuery::ConstSharedPtr> aliked_features_;
+    std::string aliked_query_topic_;
+    std::size_t aliked_query_min_features_{kAlikedQueryMinFeatures};
+    std::size_t aliked_query_max_features_{kAlikedQueryMaxFeatures};
+    std::int64_t aliked_query_wait_ms_{kAlikedQueryWaitMs};
+    double aliked_query_cache_seconds_{kAlikedQueryCacheSeconds};
+    std::size_t aliked_query_cache_size_{kAlikedQueryCacheSize};
+    std::atomic<std::uint64_t> optional_work_failures_{0};
     std::shared_ptr<ExecutorEvent> localization_event_;
     std::shared_ptr<LocalizationRequest> localization_request_ =
         std::make_shared<LocalizationRequest>();
     std::unique_ptr<LocalizationHistory> localization_history_;
     localization::SearchRegion localization_settings_{};
     std::int64_t localization_max_age_ns_{};
+    bool external_alignment_{false};
+    bool recovery_attempted_{false};
     Eigen::Isometry3d map_from_odom_ = Eigen::Isometry3d::Identity();
     bool localized_{false};
     bool publish_map_to_odom_tf_{false};
@@ -2705,7 +2879,7 @@ private:
     std::string slam_trajectory_topic_;
     bool use_imu_ = true;
     camera_sdk::KalibrTimeAlignment imu_time_alignment_;
-    bool enable_external_propagation_ = true;
+    bool enable_external_propagation_ = false;
     bool publish_static_gravity_fallback_ = true;
     bool publish_features_ = true;
     bool publish_frame_diagnostics_ = false;
@@ -2733,7 +2907,33 @@ private:
 
     std::mutex imu_mutex_;
     std::mutex stereo_pending_mutex_;
-    std::unique_ptr<PendingStereo> pending_stereo_;
+    using BridgeQueue = ::vio::RotationBridgeQueue<PendingStereo>;
+    // Startup-only: changing queue ownership while callbacks run is unsafe.
+    const bool rotation_bridge_enabled_{declare_parameter<bool>("rotation_bridge_enabled", true)};
+    BridgeQueue::MotionHistory rotation_history_;  // Protected by imu_mutex_.
+
+    // Keep the lifecycle calls on pending_stereo_ responsible for BOTH
+    // owners. VO, strict replay and bridge-disabled runs retain the original slot.
+    struct StereoSlots
+    {
+        std::unique_ptr<PendingStereo> single;
+        BridgeQueue adaptive{true};
+
+        explicit operator bool() const noexcept { return single || adaptive.IsReady(); }
+
+        void Reset() noexcept
+        {
+            single.reset();
+            adaptive.Reset();
+        }
+
+        void Swap(std::unique_ptr<PendingStereo>& frame) noexcept { single.swap(frame); }
+
+        const PendingStereo* operator->() const noexcept { return single.get(); }
+
+        operator std::unique_ptr<PendingStereo>() && noexcept { return std::move(single); }
+    } pending_stereo_;
+
     std::shared_ptr<ExecutorEvent> tracking_event_;
     std::deque<ImuSample> imu_history_;
     std::deque<ImuSample> pending_imu_;
@@ -2747,15 +2947,28 @@ private:
     std::mutex propagation_mutex_;
     ImuPropagator propagator_;
     std::uint64_t tracked_frames_ = 0;
+    std::uint64_t lost_frames_ = 0;
+    std::map<std::string, std::uint64_t> lost_reasons_;
     std::uint64_t imu_samples_ = 0;
+    std::atomic<std::int64_t> propagation_reset_ns_{0};
+    double propagation_max_age_ms_ = 200.0;
+    std::uint64_t propagated_stale_samples_ = 0;
     std::uint64_t propagated_samples_ = 0;
     std::uint32_t last_image_frame_index_ = 0;
+    // --- 坐标系连续性：防止 LOST->VIO 重置时位姿原点跳变 ---
+    std::uint64_t last_local_reset_id_{0};
+    bool world_offset_ready_{false};
+    Eigen::Quaternionf world_offset_q_{Eigen::Quaternionf::Identity()};
+    Eigen::Vector3f world_offset_t_{Eigen::Vector3f::Zero()};
+    Eigen::Quaternionf prev_global_q_{Eigen::Quaternionf::Identity()};
+    Eigen::Vector3f prev_global_t_{Eigen::Vector3f::Zero()};
+    // ---------------------------------------------------------
     bool sys_initialized_{false};
     bool vb_initialized_{false};
     std::shared_ptr<DmaImportAudit> dma_import_audit_ = std::make_shared<DmaImportAudit>();
     std::unique_ptr<std::FILE, DmaAuditFileCloser> dma_audit_file_;
 };
 
-} // namespace vio
+}  // namespace vio
 
 RCLCPP_COMPONENTS_REGISTER_NODE(vio::RobotVioNode)

@@ -10,15 +10,18 @@ import statistics
 
 
 def read_rows(path):
+    """Read a VIO CSV file into row dictionaries, ignoring comment lines."""
     with path.open() as stream:
         return list(csv.DictReader(line for line in stream if not line.startswith("#")))
 
 
 def keys(rows):
+    """Return source frame indices paired with image timestamps in nanoseconds."""
     return [(int(row["source_frame_index"]), int(row["image_timestamp_ns"])) for row in rows]
 
 
 def distribution(values):
+    """Return count, median, RMS and maximum, or None for an empty sample."""
     if not values:
         return None
     return {
@@ -30,20 +33,29 @@ def distribution(values):
 
 
 def check(source, output):
+    """Compare frame keys and return replay validity and pose difference statistics.
+
+    Pose differences are diagnostic. The pass flag depends on frame and writer integrity."""
     original = read_rows(source / "vio_frames.csv")
     replay = read_rows(output / "vio_frames.csv")
     summary = json.loads((output / "vio_frames.csv.summary.json").read_text())
     producer = json.loads((output / "replay_summary.json").read_text())
     original_summary = json.loads((source / "vio_frames.csv.summary.json").read_text())
     with (source / "camera0_timestamps.txt").open() as stream:
-        camera = list(csv.DictReader((line for line in stream if not line.startswith("#")), delimiter=" "))
+        camera = list(
+            csv.DictReader((line for line in stream if not line.startswith("#")), delimiter=" ")
+        )
     exact = bool(original) and keys(original) == keys(replay)
     source_clean = (
         original_summary["written"] == len(original)
         and original_summary["dropped"] == 0
         and not original_summary["write_failed"]
     )
-    writer_clean = summary["written"] == len(replay) and summary["dropped"] == 0 and not summary["write_failed"]
+    writer_clean = (
+        summary["written"] == len(replay)
+        and summary["dropped"] == 0
+        and not summary["write_failed"]
+    )
     producer_clean = (
         producer["complete"]
         and producer["targets"] == len(original)
@@ -68,7 +80,8 @@ def check(source, output):
             ):
                 invalid.append(index)
     original_numeric_valid = all(
-        row["status"] != "ok" or all(math.isfinite(float(row[field])) for field in fields) for row in original
+        row["status"] != "ok" or all(math.isfinite(float(row[field])) for field in fields)
+        for row in original
     )
     if exact and original_numeric_valid:
         for before, after in zip(original, replay):
@@ -81,7 +94,12 @@ def check(source, output):
                 cosine = abs(sum(x * y for x, y in zip(a[3:], b[3:]))) / norm if norm else 0
                 rotation.append(math.degrees(2 * math.acos(min(1.0, cosine))))
     result = {
-        "pass": exact and source_clean and writer_clean and producer_clean and not invalid and original_numeric_valid,
+        "pass": exact
+        and source_clean
+        and writer_clean
+        and producer_clean
+        and not invalid
+        and original_numeric_valid,
         "matching_input_sequence": exact,
         "original_attempts": len(original),
         "replay_attempts": len(replay),
@@ -99,13 +117,19 @@ def check(source, output):
         "producer": producer,
     }
     pose_fields = ("status", "estimate_timestamp_ns") + fields
-    exact_poses = exact and all(all(a[k] == b[k] for k in pose_fields) for a, b in zip(original, replay))
+    exact_poses = exact and all(
+        all(a[k] == b[k] for k in pose_fields) for a, b in zip(original, replay)
+    )
     differences = (
         [
             {
                 "source_frame_index": int(a["source_frame_index"]),
                 "image_timestamp_ns": int(a["image_timestamp_ns"]),
-                "fields": {key: {"recorded": a[key], "replay": b[key]} for key in pose_fields if a[key] != b[key]},
+                "fields": {
+                    key: {"recorded": a[key], "replay": b[key]}
+                    for key in pose_fields
+                    if a[key] != b[key]
+                },
             }
             for a, b in zip(original, replay)
             if any(a[key] != b[key] for key in pose_fields)
@@ -117,12 +141,14 @@ def check(source, output):
     result["first_pose_difference"] = differences[0] if differences else None
     result["exact_pose_values"] = exact_poses
     result["pass_note"] = (
-        "pass means complete valid frame replay; pose differences are diagnostic, not execution failures"
+        "pass means complete valid frame replay; pose differences are diagnostic, "
+        "not execution failures"
     )
     return result
 
 
 def main():
+    """Print a JSON report and return zero for a complete, valid replay."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("session", type=Path)
     parser.add_argument("output", type=Path)

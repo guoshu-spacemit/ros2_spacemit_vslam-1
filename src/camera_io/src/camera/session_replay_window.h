@@ -1,5 +1,10 @@
+/**
+ * @file session_replay_window.h
+ * @brief Select the requested interval of a recorded session.
+ */
 #ifndef SESSION_REPLAY_WINDOW_H
 #define SESSION_REPLAY_WINDOW_H
+
 #include "session_replay_index.h"
 
 #include <chrono>
@@ -24,12 +29,12 @@ public:
             throw std::runtime_error("invalid frozen replay window configuration");
     }
 
-    bool can_issue() const { return issued_ < targets_.size() && issued_ - prefix_ < capacity_; }
+    bool CanIssue() const { return issued_ < targets_.size() && issued_ - prefix_ < capacity_; }
 
-    std::size_t issue(Target target, Clock::time_point now)
+    std::size_t Issue(Target target, Clock::time_point now)
     {
-        check_timeout(now);
-        if (!can_issue() || target.id != targets_[issued_].id ||
+        CheckTimeout(now);
+        if (!CanIssue() || target.id != targets_[issued_].id ||
             target.stamp != targets_[issued_].stamp)
             throw std::runtime_error("out-of-order or overflowing frozen target issue");
         slots_.push_back({target, now + timeout_, false});
@@ -38,9 +43,9 @@ public:
         return index;
     }
 
-    void acknowledge(Target target, Clock::time_point now)
+    void Acknowledge(Target target, Clock::time_point now)
     {
-        check_timeout(now);
+        CheckTimeout(now);
         const auto found = std::find_if(slots_.begin(), slots_.end(), [target](const Slot& slot)
             { return slot.target.id == target.id && slot.target.stamp == target.stamp; });
         if (found == slots_.end() || found->complete)
@@ -55,7 +60,7 @@ public:
         }
     }
 
-    void check_timeout(Clock::time_point now) const
+    void CheckTimeout(Clock::time_point now) const
     {
         for (const auto& slot : slots_)
         {
@@ -65,7 +70,7 @@ public:
         }
     }
 
-    std::optional<Clock::time_point> next_deadline() const
+    std::optional<Clock::time_point> NextDeadline() const
     {
         std::optional<Clock::time_point> deadline;
         for (const auto& slot : slots_)
@@ -74,10 +79,13 @@ public:
         return deadline;
     }
 
-    std::size_t issued() const { return issued_; }
-    std::size_t prefix() const { return prefix_; }
-    std::size_t completed() const { return completed_; }
-    std::size_t high_water() const { return high_water_; }
+    std::size_t Issued() const { return issued_; }
+
+    std::size_t Prefix() const { return prefix_; }
+
+    std::size_t Completed() const { return completed_; }
+
+    std::size_t HighWater() const { return high_water_; }
 
 private:
     struct Slot
@@ -86,6 +94,7 @@ private:
         Clock::time_point deadline;
         bool complete;
     };
+
     const std::vector<Target>& targets_;
     const std::size_t capacity_;
     const Clock::duration timeout_;
@@ -100,13 +109,14 @@ class CompletionGate
 {
 public:
     using Clock = std::chrono::steady_clock;
+
     CompletionGate(bool enabled, Clock::duration timeout) : enabled_(enabled), timeout_(timeout)
     {
         if (timeout <= Clock::duration::zero())
             throw std::runtime_error("invalid replay completion timeout");
     }
 
-    void start(Clock::time_point now)
+    void Start(Clock::time_point now)
     {
         if (!started_)
         {
@@ -115,7 +125,7 @@ public:
         }
     }
 
-    void receive(const std::string& message, Clock::time_point now)
+    void Receive(const std::string& message, Clock::time_point now)
     {
         if (!enabled_)
             return;
@@ -131,7 +141,7 @@ public:
             throw std::runtime_error(error_);
     }
 
-    bool ready(Clock::time_point now) const
+    bool IsReady(Clock::time_point now) const
     {
         if (!enabled_)
             return true;
@@ -146,7 +156,7 @@ public:
         return false;
     }
 
-    bool completed() const { return complete_ && error_.empty(); }
+    bool Completed() const { return complete_ && error_.empty(); }
 
 private:
     const bool enabled_;
@@ -156,6 +166,6 @@ private:
     std::string error_;
 };
 
-} // namespace camera_io::replay
+}  // namespace camera_io::replay
 
-#endif // SESSION_REPLAY_WINDOW_H
+#endif  // SESSION_REPLAY_WINDOW_H

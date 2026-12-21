@@ -1,10 +1,16 @@
+/**
+ * @file frame_recorder.h
+ * @brief Record camera frames off the VIO processing thread.
+ */
 #ifndef FRAME_RECORDER_H
 #define FRAME_RECORDER_H
+
 #include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
-#include <fstream>
+#include <cstdio>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -19,10 +25,10 @@ struct FrameRecord
     std::int64_t estimate_timestamp_ns{0};
     enum class Status
     {
-        Ok,
-        InvalidPose,
-        TrackError
-    } status{Status::TrackError};
+        kOk,
+        kInvalidPose,
+        kTrackError
+    } status{Status::kTrackError};
     std::array<double, 3> translation{};
     std::array<double, 4> quaternion_xyzw{};
     double track_duration_ms{0};
@@ -32,19 +38,26 @@ struct FrameRecord
 class FrameRecorder
 {
 public:
+    /**
+    * Start a recording with a nonzero queue capacity and the supplied frame labels.
+    * Existing CSV or summary files are rejected unless rotate_existing is true.
+    * Rotation archives regular files only and throws if no unused pair is available.
+    */
     FrameRecorder(const std::string& path, std::size_t capacity, const std::string& world_frame,
-        const std::string& rig_frame);
+        const std::string& rig_frame, bool rotate_existing = false);
     ~FrameRecorder();
     FrameRecorder(const FrameRecorder&) = delete;
     FrameRecorder& operator=(const FrameRecorder&) = delete;
-    bool enqueue(const FrameRecord& record) noexcept;
-    std::uint64_t dropped() const { return dropped_.load(); }
-    bool failed() const { return failed_.load(); }
+    bool Enqueue(const FrameRecord& record) noexcept;
+
+    std::uint64_t Dropped() const { return dropped_.load(); }
+
+    bool Failed() const { return failed_.load(); }
 
 private:
-    void run() noexcept;
-    std::string path_;
-    std::ofstream output_;
+    void Run() noexcept;
+    std::string summary_path_;
+    std::unique_ptr<std::FILE, int (*)(std::FILE*)> output_{nullptr, std::fclose};
     std::vector<FrameRecord> queue_;
     std::mutex mutex_;
     std::condition_variable ready_;
@@ -56,6 +69,6 @@ private:
     std::uint64_t written_{0};
     std::thread worker_;
 };
-} // namespace vio
+}  // namespace vio
 
-#endif // FRAME_RECORDER_H
+#endif  // FRAME_RECORDER_H

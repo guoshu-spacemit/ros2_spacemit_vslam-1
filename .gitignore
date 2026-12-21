@@ -5,3 +5,9 @@ build/
 install/
 /log/
 .build/
+
+# Keep downloaded ONNX weights and external tensor data out of the source tree.
+*.onnx
+*.onnx.*
+*.onnx_data
+vslam_models_k3.tar.gz

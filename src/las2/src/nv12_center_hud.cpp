@@ -53,7 +53,7 @@ __kernel void nv12_center_hud(__global uchar* output,
 }
 )CLC";
 
-void check_cl(cl_int status, const char* operation)
+void CheckCl(cl_int status, const char* operation)
 {
     if (status != CL_SUCCESS)
     {
@@ -61,7 +61,7 @@ void check_cl(cl_int status, const char* operation)
     }
 }
 
-} // namespace
+}  // namespace
 
 struct Nv12CenterHud::Impl
 {
@@ -81,27 +81,27 @@ struct Nv12CenterHud::Impl
         }
         try
         {
-            initialize();
+            Initialize();
         }
         catch (...)
         {
-            cleanup();
+            Cleanup();
             throw;
         }
     }
 
-    ~Impl() { cleanup(); }
+    ~Impl() { Cleanup(); }
 
-    void initialize()
+    void Initialize()
     {
-        check_cl(clGetPlatformIDs(1, &platform, nullptr), "HUD clGetPlatformIDs");
-        check_cl(clGetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, 1, &device, nullptr),
+        CheckCl(clGetPlatformIDs(1, &platform, nullptr), "HUD clGetPlatformIDs");
+        CheckCl(clGetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, 1, &device, nullptr),
             "HUD clGetDeviceIDs GPU");
         cl_int status = CL_SUCCESS;
         context = clCreateContext(nullptr, 1, &device, nullptr, nullptr, &status);
-        check_cl(status, "HUD clCreateContext");
+        CheckCl(status, "HUD clCreateContext");
         queue = clCreateCommandQueueWithProperties(context, device, nullptr, &status);
-        check_cl(status, "HUD clCreateCommandQueueWithProperties");
+        CheckCl(status, "HUD clCreateCommandQueueWithProperties");
         import_memory = reinterpret_cast<clImportMemoryARM_fn>(
             clGetExtensionFunctionAddressForPlatform(platform, "clImportMemoryARM"));
         acquire = reinterpret_cast<clEnqueueAcquireExternalMemObjectsKHR_fn>(
@@ -118,7 +118,7 @@ struct Nv12CenterHud::Impl
         const char* source = kHudKernel;
         const std::size_t length = std::strlen(source);
         program = clCreateProgramWithSource(context, 1, &source, &length, &status);
-        check_cl(status, "HUD clCreateProgramWithSource");
+        CheckCl(status, "HUD clCreateProgramWithSource");
         status = clBuildProgram(program, 1, &device, "", nullptr, nullptr);
         if (status != CL_SUCCESS)
         {
@@ -131,17 +131,17 @@ struct Nv12CenterHud::Impl
             throw std::runtime_error("GPU center HUD kernel build failed: " + log);
         }
         kernel = clCreateKernel(program, "nv12_center_hud", &status);
-        check_cl(status, "HUD clCreateKernel");
+        CheckCl(status, "HUD clCreateKernel");
         // One persistent upload buffer serves the label and a configurable
         // box of at most 31x31 depth pixels plus its one-pixel surround.
         const auto box_side = static_cast<std::size_t>(std::min({width / 2, height, 31}) + 2);
         mask_capacity = std::max(
             {std::size_t{64}, static_cast<std::size_t>(width / 2) * 20, box_side * box_side});
         mask_buffer = clCreateBuffer(context, CL_MEM_READ_ONLY, mask_capacity, nullptr, &status);
-        check_cl(status, "HUD clCreateBuffer mask");
+        CheckCl(status, "HUD clCreateBuffer mask");
     }
 
-    void cleanup() noexcept
+    void Cleanup() noexcept
     {
         if (queue)
             (void)clFinish(queue);
@@ -162,7 +162,7 @@ struct Nv12CenterHud::Impl
             (void)clReleaseContext(std::exchange(context, nullptr));
     }
 
-    cl_mem output_memory(std::uint64_t buffer_id, int fd, std::uint64_t size)
+    cl_mem OutputMemory(std::uint64_t buffer_id, int fd, std::uint64_t size)
     {
         const auto found = imports.find(buffer_id);
         if (found != imports.end())
@@ -178,7 +178,7 @@ struct Nv12CenterHud::Impl
         cl_int status = CL_SUCCESS;
         cl_mem memory = import_memory(
             context, CL_MEM_READ_WRITE, properties, &fd, static_cast<std::size_t>(size), &status);
-        check_cl(status, "HUD clImportMemoryARM");
+        CheckCl(status, "HUD clImportMemoryARM");
         if (!memory)
             throw std::runtime_error("HUD clImportMemoryARM returned null");
         try
@@ -193,7 +193,7 @@ struct Nv12CenterHud::Impl
         return memory;
     }
 
-    void enqueue_mask(cl_mem output, const CenterDepthMask& mask)
+    void EnqueueMask(cl_mem output, const CenterDepthMask& mask)
     {
         if (mask.pixels.empty())
             return;
@@ -203,33 +203,33 @@ struct Nv12CenterHud::Impl
             throw std::runtime_error("GPU center HUD mask has invalid panel range");
         // Blocking upload allows the small CPU mask to be destroyed safely on
         // an ensuing kernel/argument error. No NV12 CPU mapping is accessed.
-        check_cl(clEnqueueWriteBuffer(queue, mask_buffer, CL_TRUE, 0, mask.pixels.size(),
-                        mask.pixels.data(), 0, nullptr, nullptr),
+        CheckCl(clEnqueueWriteBuffer(queue, mask_buffer, CL_TRUE, 0, mask.pixels.size(),
+                    mask.pixels.data(), 0, nullptr, nullptr),
             "HUD clEnqueueWriteBuffer mask");
         int arg = 0;
-        check_cl(clSetKernelArg(kernel, arg++, sizeof(output), &output), "HUD output argument");
-        check_cl(
+        CheckCl(clSetKernelArg(kernel, arg++, sizeof(output), &output), "HUD output argument");
+        CheckCl(
             clSetKernelArg(kernel, arg++, sizeof(mask_buffer), &mask_buffer), "HUD mask argument");
-        check_cl(clSetKernelArg(kernel, arg++, sizeof(mask.width), &mask.width), "HUD mask width");
-        check_cl(
+        CheckCl(clSetKernelArg(kernel, arg++, sizeof(mask.width), &mask.width), "HUD mask width");
+        CheckCl(
             clSetKernelArg(kernel, arg++, sizeof(mask.height), &mask.height), "HUD mask height");
-        check_cl(clSetKernelArg(kernel, arg++, sizeof(mask.x), &mask.x), "HUD origin x");
-        check_cl(clSetKernelArg(kernel, arg++, sizeof(mask.y), &mask.y), "HUD origin y");
-        check_cl(clSetKernelArg(kernel, arg++, sizeof(mask.first_panel), &mask.first_panel),
+        CheckCl(clSetKernelArg(kernel, arg++, sizeof(mask.x), &mask.x), "HUD origin x");
+        CheckCl(clSetKernelArg(kernel, arg++, sizeof(mask.y), &mask.y), "HUD origin y");
+        CheckCl(clSetKernelArg(kernel, arg++, sizeof(mask.first_panel), &mask.first_panel),
             "HUD first panel");
         const int panel_width = width / 2;
-        check_cl(
+        CheckCl(
             clSetKernelArg(kernel, arg++, sizeof(panel_width), &panel_width), "HUD panel width");
-        check_cl(clSetKernelArg(kernel, arg++, sizeof(height), &height), "HUD output height");
-        check_cl(clSetKernelArg(kernel, arg++, sizeof(y_stride), &y_stride), "HUD Y stride");
-        check_cl(clSetKernelArg(kernel, arg++, sizeof(uv_stride), &uv_stride), "HUD UV stride");
-        check_cl(
+        CheckCl(clSetKernelArg(kernel, arg++, sizeof(height), &height), "HUD output height");
+        CheckCl(clSetKernelArg(kernel, arg++, sizeof(y_stride), &y_stride), "HUD Y stride");
+        CheckCl(clSetKernelArg(kernel, arg++, sizeof(uv_stride), &uv_stride), "HUD UV stride");
+        CheckCl(
             clSetKernelArg(kernel, arg++, sizeof(mask.chroma_u), &mask.chroma_u), "HUD chroma U");
-        check_cl(
+        CheckCl(
             clSetKernelArg(kernel, arg++, sizeof(mask.chroma_v), &mask.chroma_v), "HUD chroma V");
         const std::size_t global[] = {static_cast<std::size_t>(mask.width / 2),
             static_cast<std::size_t>(mask.height / 2), static_cast<std::size_t>(mask.panel_count)};
-        check_cl(
+        CheckCl(
             clEnqueueNDRangeKernel(queue, kernel, 3, nullptr, global, nullptr, 0, nullptr, nullptr),
             "HUD clEnqueueNDRangeKernel");
     }
@@ -264,7 +264,7 @@ Nv12CenterHud::Nv12CenterHud(
 
 Nv12CenterHud::~Nv12CenterHud() = default;
 
-bool Nv12CenterHud::render(std::uint64_t pool_id, std::uint64_t buffer_id, int dma_fd, int y_stride,
+bool Nv12CenterHud::Render(std::uint64_t pool_id, std::uint64_t buffer_id, int dma_fd, int y_stride,
     int uv_stride, std::uint64_t total_size, const CenterDepthSample& sample, std::string& error)
 {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -280,17 +280,17 @@ bool Nv12CenterHud::render(std::uint64_t pool_id, std::uint64_t buffer_id, int d
             uv_stride < impl_->width || total_size < y_size || total_size - y_size < uv_size ||
             total_size > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
             throw std::invalid_argument("invalid GPU center HUD preview descriptor");
-        const auto masks = make_center_depth_masks(impl_->width / 2, impl_->height, sample);
+        const auto masks = MakeCenterDepthMasks(impl_->width / 2, impl_->height, sample);
         impl_->y_stride = y_stride;
         impl_->uv_stride = uv_stride;
-        output = impl_->output_memory(buffer_id, dma_fd, total_size);
-        check_cl(impl_->acquire(impl_->queue, 1, &output, 0, nullptr, nullptr), "HUD acquire");
+        output = impl_->OutputMemory(buffer_id, dma_fd, total_size);
+        CheckCl(impl_->acquire(impl_->queue, 1, &output, 0, nullptr, nullptr), "HUD acquire");
         acquired = true;
         for (const auto& mask : masks)
-            impl_->enqueue_mask(output, mask);
-        check_cl(impl_->release(impl_->queue, 1, &output, 0, nullptr, nullptr), "HUD release");
+            impl_->EnqueueMask(output, mask);
+        CheckCl(impl_->release(impl_->queue, 1, &output, 0, nullptr, nullptr), "HUD release");
         acquired = false;
-        check_cl(clFinish(impl_->queue), "HUD clFinish");
+        CheckCl(clFinish(impl_->queue), "HUD clFinish");
         error.clear();
         return true;
     }
@@ -313,4 +313,4 @@ bool Nv12CenterHud::render(std::uint64_t pool_id, std::uint64_t buffer_id, int d
     }
 }
 
-} // namespace las2
+}  // namespace las2

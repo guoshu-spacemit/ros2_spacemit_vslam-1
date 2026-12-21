@@ -15,7 +15,7 @@ namespace
 constexpr float kGravity = 9.80665F;
 constexpr float kMinNormSquared = 1.0e-12F;
 
-float norm_squared_scalar(const float* values, std::size_t count)
+float NormSquaredScalar(const float* values, std::size_t count)
 {
     float result = 0.0F;
     for (std::size_t i = 0; i < count; ++i)
@@ -25,7 +25,7 @@ float norm_squared_scalar(const float* values, std::size_t count)
     return result;
 }
 
-} // namespace
+}  // namespace
 
 MahonyAhrs::MahonyAhrs(AhrsConfig config) : config_(config)
 {
@@ -36,7 +36,7 @@ MahonyAhrs::MahonyAhrs(AhrsConfig config) : config_(config)
     }
 }
 
-bool MahonyAhrs::update(
+bool MahonyAhrs::Update(
     float gx, float gy, float gz, float ax, float ay, float az, std::uint64_t timestamp_ns)
 {
     if (timestamp_ns == 0 || (initialized_ && timestamp_ns <= last_timestamp_ns_))
@@ -46,7 +46,7 @@ bool MahonyAhrs::update(
 
     if (!initialized_)
     {
-        initialize_from_acceleration(ax, ay, az);
+        InitializeFromAcceleration(ax, ay, az);
         last_timestamp_ns_ = timestamp_ns;
         initialized_ = true;
         return true;
@@ -64,7 +64,7 @@ bool MahonyAhrs::update(
     }
 
     const float acceleration[] = {ax, ay, az};
-    const float accel_norm_squared = norm_squared(acceleration, 3);
+    const float accel_norm_squared = NormSquared(acceleration, 3);
     if (accel_norm_squared > kMinNormSquared)
     {
         const float accel_norm = std::sqrt(accel_norm_squared);
@@ -101,19 +101,25 @@ bool MahonyAhrs::update(
     orientation_.x += (previous.w * gx + previous.y * gz - previous.z * gy) * half_dt;
     orientation_.y += (previous.w * gy - previous.x * gz + previous.z * gx) * half_dt;
     orientation_.z += (previous.w * gz + previous.x * gy - previous.y * gx) * half_dt;
-    normalize_orientation();
+    NormalizeOrientation();
     return true;
 }
 
-float MahonyAhrs::norm_squared(const float* values, std::size_t count) const
+bool MahonyAhrs::update(
+    float gx, float gy, float gz, float ax, float ay, float az, std::uint64_t timestamp_ns)
 {
-    return norm_squared_scalar(values, count);
+    return Update(gx, gy, gz, ax, ay, az, timestamp_ns);
 }
 
-void MahonyAhrs::initialize_from_acceleration(float ax, float ay, float az)
+float MahonyAhrs::NormSquared(const float* values, std::size_t count) const
+{
+    return NormSquaredScalar(values, count);
+}
+
+void MahonyAhrs::InitializeFromAcceleration(float ax, float ay, float az)
 {
     const float acceleration[] = {ax, ay, az};
-    const float norm_squared_value = norm_squared(acceleration, 3);
+    const float norm_squared_value = NormSquared(acceleration, 3);
     if (norm_squared_value <= kMinNormSquared)
     {
         orientation_ = {};
@@ -133,14 +139,14 @@ void MahonyAhrs::initialize_from_acceleration(float ax, float ay, float az)
     else
     {
         orientation_ = {1.0F + uz, uy, -ux, 0.0F};
-        normalize_orientation();
+        NormalizeOrientation();
     }
 }
 
-void MahonyAhrs::normalize_orientation()
+void MahonyAhrs::NormalizeOrientation()
 {
     const float values[] = {orientation_.w, orientation_.x, orientation_.y, orientation_.z};
-    const float norm_squared_value = norm_squared(values, 4);
+    const float norm_squared_value = NormSquared(values, 4);
     if (norm_squared_value <= kMinNormSquared)
     {
         orientation_ = {};
@@ -153,4 +159,4 @@ void MahonyAhrs::normalize_orientation()
     orientation_.z *= inverse_norm;
 }
 
-} // namespace camera_sdk
+}  // namespace camera_sdk

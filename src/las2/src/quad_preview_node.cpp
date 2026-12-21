@@ -10,7 +10,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
-#include <filesystem> // NOLINT(build/c++17): This target requires C++17.
+#include <filesystem>  // NOLINT(build/c++17): This target requires C++17.
 #include <linux/dma-buf.h>
 #include <opencv2/opencv.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -27,6 +27,7 @@ struct ReadBuffer
     S32 fd = -1;
     void* data = nullptr;
     bool synced = false;
+
     explicit ReadBuffer(U64 token)
     {
         if (VB_Import(token, &handle))
@@ -41,6 +42,7 @@ struct ReadBuffer
         }
         synced = true;
     }
+
     ~ReadBuffer()
     {
         if (synced)
@@ -51,6 +53,7 @@ struct ReadBuffer
         }
         VB_ReleaseBuffer(handle);
     }
+
     ReadBuffer(const ReadBuffer&) = delete;
     ReadBuffer& operator=(const ReadBuffer&) = delete;
 };
@@ -85,7 +88,7 @@ public:
                     last_[i] = std::max(last_[i] + step, now);
                     try
                     {
-                        render(*message, name);
+                        Render(*message, name);
                     }
                     catch (const std::exception& e)
                     {
@@ -97,7 +100,8 @@ public:
 
 private:
     using Message = common::msg::DmaDepthFrameDesc;
-    void render(const Message& d, const std::string& name)
+
+    void Render(const Message& d, const std::string& name)
     {
         if (d.version != 2 || d.encoding != 1 || d.rgb_encoding != 1 || !d.width || !d.height ||
             d.width > 8192 || d.height > 8192 || d.rgb_width != d.width ||
@@ -133,13 +137,14 @@ private:
             throw std::runtime_error("preview JPEG write failed");
         std::filesystem::rename(path + ".tmp.jpg", path + ".jpg");
     }
+
     std::string directory_;
     double max_depth_;
     std::chrono::duration<double> interval_;
     std::array<std::chrono::steady_clock::time_point, 4> last_{};
     std::array<rclcpp::Subscription<Message>::SharedPtr, 4> subscriptions_;
 };
-} // namespace
+}  // namespace
 
 int main(int argc, char** argv)
 {

@@ -10,17 +10,17 @@ namespace camera_sdk
 {
 namespace
 {
-bool fail(std::string* error, const char* message)
+bool Fail(std::string* error, const char* message)
 {
     if (error)
         *error = message;
     return false;
 }
 
-bool adjust(const SeekerEventHeader& source, double offset, SeekerEventHeader& output)
+bool Adjust(const SeekerEventHeader& source, double offset, SeekerEventHeader& output)
 {
     std::uint64_t timestamp;
-    if (!seeker_timestamp_ns(source, timestamp) || !std::isfinite(offset) ||
+    if (!SeekerTimestampNs(source, timestamp) || !std::isfinite(offset) ||
         offset >= std::ldexp(1.0, 64) || offset <= -std::ldexp(1.0, 64))
         return false;
     // Match the vendor's truncation of the floating offset; keep the integer
@@ -44,35 +44,35 @@ bool adjust(const SeekerEventHeader& source, double offset, SeekerEventHeader& o
     output.nanoseconds = timestamp % 1000000000;
     return true;
 }
-} // namespace
+}  // namespace
 
 SeekerStream::SeekerStream(SeekerStreamConfig config) : config_(std::move(config))
 {
     if (!std::isfinite(config_.clock_alpha) || config_.clock_alpha <= 0 ||
         config_.clock_alpha > 1 || config_.clock_reset_threshold_ns == 0)
         throw std::invalid_argument("invalid Seeker clock filter configuration");
-    make_quad_views(2, 8, config_.positions);
+    MakeQuadViews(2, 8, config_.positions);
 }
 
-bool SeekerStream::process_event(const std::uint8_t* data, std::size_t size,
+bool SeekerStream::ProcessEvent(const std::uint8_t* data, std::size_t size,
     SeekerEventFrame& output, const SeekerEventHeader* host_reference, std::string* error)
 {
     SeekerEventFrame next;
-    if (!decode_seeker_event(data, size, next.event, error, config_.envelope_policy))
+    if (!DecodeSeekerEvent(data, size, next.event, error, config_.envelope_policy))
         return false;
     std::uint64_t device_ns;
-    if (!seeker_timestamp_ns(next.event.header, device_ns))
-        return fail(error, "invalid Seeker device timestamp");
+    if (!SeekerTimestampNs(next.event.header, device_ns))
+        return Fail(error, "invalid Seeker device timestamp");
     std::lock_guard<std::mutex> lock(mutex_);
     auto offset = offset_ns_;
     auto clock_ready = clock_ready_;
-    if (next.event.type == SeekerEventType::sensor_custom)
+    if (next.event.type == SeekerEventType::kSensorCustom)
     {
         if (config_.map_host_time && host_reference)
         {
             std::uint64_t host_ns;
-            if (!seeker_timestamp_ns(*host_reference, host_ns))
-                return fail(error, "invalid Seeker host reference");
+            if (!SeekerTimestampNs(*host_reference, host_ns))
+                return Fail(error, "invalid Seeker host reference");
             const double measured = host_ns >= device_ns
                 ? static_cast<double>(host_ns - device_ns)
                 : -static_cast<double>(device_ns - host_ns);
@@ -84,14 +84,14 @@ bool SeekerStream::process_event(const std::uint8_t* data, std::size_t size,
             offset = config_.clock_alpha * measured + (1.0 - config_.clock_alpha) * offset;
             clock_ready = true;
         }
-        if (!adjust(next.event.header, offset, next.output_header))
-            return fail(error, "Seeker mapped timestamp overflow");
+        if (!Adjust(next.event.header, offset, next.output_header))
+            return Fail(error, "Seeker mapped timestamp overflow");
         next.output_header.sequence = 1;
         next.time_mapped = clock_ready;
     }
     // The official event callback header is zero for UVC/calibration events;
     // their device headers remain available in next.event.header.
-    if (next.event.type == SeekerEventType::uvc_info)
+    if (next.event.type == SeekerEventType::kUvcInfo)
     {
         uvc_header_ = next.event.header;
         uvc_ready_ = true;
@@ -104,28 +104,34 @@ bool SeekerStream::process_event(const std::uint8_t* data, std::size_t size,
     return true;
 }
 
-bool SeekerStream::process_image(
+bool SeekerStream::process_event(const std::uint8_t* data, std::size_t size,
+    SeekerEventFrame& output, const SeekerEventHeader* host_reference, std::string* error)
+{
+    return ProcessEvent(data, size, output, host_reference, error);
+}
+
+bool SeekerStream::ProcessImage(
     const QuadImage& image, SeekerImageFrame& output, std::string* error)
 {
     SeekerImageFrame next;
-    if (image.format != QuadPixelFormat::mjpeg && image.format != QuadPixelFormat::nv12)
-        return fail(error, "unsupported Seeker image format");
-    if ((image.format == QuadPixelFormat::mjpeg && (!image.data || image.size == 0)) ||
-        (image.format == QuadPixelFormat::nv12 && image.dma_fd < 0 && !image.data))
-        return fail(error, "missing Seeker image buffer");
+    if (image.format != QuadPixelFormat::kMjpeg && image.format != QuadPixelFormat::kNv12)
+        return Fail(error, "unsupported Seeker image format");
+    if ((image.format == QuadPixelFormat::kMjpeg && (!image.data || image.size == 0)) ||
+        (image.format == QuadPixelFormat::kNv12 && image.dma_fd < 0 && !image.data))
+        return Fail(error, "missing Seeker image buffer");
     try
     {
-        next.views = make_quad_views(image.width, image.height, config_.positions);
+        next.views = MakeQuadViews(image.width, image.height, config_.positions);
     }
     catch (const std::invalid_argument&)
     {
-        return fail(error, "invalid Seeker quad image layout");
+        return Fail(error, "invalid Seeker quad image layout");
     }
     std::lock_guard<std::mutex> lock(mutex_);
     next.image = image;
     next.device_header = uvc_header_;
-    if (!adjust(uvc_header_, offset_ns_, next.output_header))
-        return fail(error, "Seeker image timestamp overflow");
+    if (!Adjust(uvc_header_, offset_ns_, next.output_header))
+        return Fail(error, "Seeker image timestamp overflow");
     next.output_header.sequence = image_sequence_ + 1U;
     next.timestamp_valid = uvc_ready_;
     next.time_mapped = clock_ready_;
@@ -136,7 +142,13 @@ bool SeekerStream::process_image(
     return true;
 }
 
-void SeekerStream::reset()
+bool SeekerStream::process_image(
+    const QuadImage& image, SeekerImageFrame& output, std::string* error)
+{
+    return ProcessImage(image, output, error);
+}
+
+void SeekerStream::Reset()
 {
     std::lock_guard<std::mutex> lock(mutex_);
     offset_ns_ = 0;
@@ -146,4 +158,9 @@ void SeekerStream::reset()
     image_sequence_ = 0;
 }
 
-} // namespace camera_sdk
+void SeekerStream::reset()
+{
+    Reset();
+}
+
+}  // namespace camera_sdk

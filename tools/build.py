@@ -13,8 +13,21 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-PACKAGES = ("common", "camera_io", "vio", "las2", "esdf_drm", "bringup")
-MODULES = ("camera", "vslam", "mapping")
+PACKAGES = (
+    "common", "camera_io", "vio", "las2", "mapping", "navigation_bridge", "rtsp_preview", "bringup",
+)
+GO2_SOURCE = Path("modules/go2_navigation/src")
+# The planner's ROS name differs from the directory containing its manifest.
+GO2_PACKAGES = {
+    "pct_global_planner": "global/pct_global_planner",
+    "scan_planner_msgs": "local/scan_planner/scan_planner_msgs",
+    "plan_env": "local/scan_planner/plan_env",
+    "path_searching": "local/scan_planner/path_searching",
+    "bspline_opt": "local/scan_planner/bspline_opt",
+    "traj_utils": "local/scan_planner/traj_utils",
+    "scan_planner": "local/scan_planner/plan_manage",
+}
+MODULES = ("camera",)
 DEFAULT_ROS_WORKER_LIMIT = 2
 ROS_COMPILE_JOBS_PER_PACKAGE = 1
 
@@ -28,9 +41,17 @@ def find_sdk(source):
 
 
 def inspect_layout(source, sdk):
-    """Print source/dependency checks and return whether every required path exists."""
+    """Return a source layout report with exact paths for missing inputs."""
     manifest = ET.parse(source / "package.xml").getroot()
     checks = {}
+    missing_paths = []
+
+    def has_inputs(path, filenames):
+        """Record each missing input once and return whether the directory is complete."""
+        missing = [str(path / name) for name in filenames if not (path / name).is_file()]
+        missing_paths.extend(missing)
+        return not missing
+
     dependencies = (
         manifest.findall("depend")
         + manifest.findall("build_depend")
@@ -38,31 +59,31 @@ def inspect_layout(source, sdk):
     )
     for dependency in dependencies:
         name = dependency.text.strip()
+        if name in checks:
+            continue
         path = sdk / name
-        checks[name] = {"path": str(path), "present": path.is_dir()}
+        # MPP is a standalone CMake project without a ROS package manifest.
+        checks[name] = {"path": str(path), "present": has_inputs(path, ("CMakeLists.txt",))}
+    packages = {name: source / "src" / name for name in PACKAGES}
+    packages.update({name: source / GO2_SOURCE / path for name, path in GO2_PACKAGES.items()})
+    modules = {name: source / "modules" / name for name in MODULES}
+    local_inputs = ("package.xml", "CMakeLists.txt")
     missing_packages = [
-        name for name in PACKAGES
-        if not (source / "src" / name / "package.xml").is_file()
+        name for name, path in packages.items() if not has_inputs(path, local_inputs)
     ]
     missing_modules = [
-        name for name in MODULES
-        if not (source / "modules" / name / "package.xml").is_file()
+        name for name, path in modules.items() if not has_inputs(path, local_inputs)
     ]
-    result = {
+    return {
         "sdk": str(sdk),
-        "ros_packages": list(PACKAGES),
+        "ros_packages": list(packages),
         "native_modules": list(MODULES),
         "dependencies": checks,
         "missing_packages": missing_packages,
         "missing_modules": missing_modules,
+        "missing_paths": missing_paths,
         "scope": "Source layout only; no compile, ABI, model or hardware claim.",
     }
-    print(json.dumps(result, ensure_ascii=False, indent=2))
-    return (
-        not missing_packages
-        and not missing_modules
-        and all(item["present"] for item in checks.values())
-    )
 
 
 def run_command(command, sdk, env):
@@ -80,9 +101,9 @@ def build_project(source, sdk, output, prefix, jobs, ros_setup, cmake_args, env,
     native = [
         sdk / "components/multimedia/mpp",
         source / "modules/camera",
-        source / "modules/mapping",
+        sdk / "components/slam/spacemit_mapping",
         sdk / "components/perception/stereo_matching",
-        source / "modules/vslam",
+        sdk / "components/slam/spacemit_vslam",
         sdk / "components/peripherals/imu",
     ]
     defaults = [
@@ -128,10 +149,10 @@ def build_project(source, sdk, output, prefix, jobs, ros_setup, cmake_args, env,
         env[name] = str(prefix) + (":" + env[name] if env.get(name) else "")
     ros_command = [
         "colcon", "--log-base", output / "log/ros2/spacemit-vslam", "build",
-        "--base-paths", source / "src",
+        "--base-paths", source / "src", source / GO2_SOURCE,
         sdk / "middleware/ros2/peripherals/imu",
         sdk / "components/multimedia/mpp/test/ros2_mpp_msgs",
-        "--packages-select", "peripherals_imu_node", "mpp_msgs", *PACKAGES,
+        "--packages-select", "peripherals_imu_node", "mpp_msgs", *PACKAGES, *GO2_PACKAGES,
         "--merge-install", "--install-base", prefix,
         "--build-base", output / "build/ros2/spacemit-vslam",
         "--parallel-workers", ros_workers, "--cmake-args",
@@ -181,8 +202,14 @@ def main():
         package_path = str(source.relative_to(sdk))
     except ValueError:
         parser.error("Source bundle must be inside --sdk")
-    if args.check:
-        raise SystemExit(0 if inspect_layout(source, sdk) else 1)
+    if args.check or args.sdk_entry:
+        # Colcon may silently omit a selected package when its source is absent.
+        report = inspect_layout(source, sdk)
+        if args.check:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            raise SystemExit(1 if report["missing_paths"] else 0)
+        if report["missing_paths"]:
+            parser.error("Missing build inputs:\n" + "\n".join(report["missing_paths"]))
     if args.cross or os.environ.get("SROBOTIS_CROSS_BUILD") == "1":
         parser.error("Project-local cross compilation is not validated; use a native K3 build")
     target = args.target or os.environ.get("BUILD_TARGET")

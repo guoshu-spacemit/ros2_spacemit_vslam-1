@@ -226,6 +226,10 @@ public:
     void Apply(const std::vector<Snapshot>& updates);
     // Remove chunks outside the sphere in map coordinates and return their removal records.
     Snapshot ClearOutside(Vec3 center, float radius_m);
+    // Return unique zero-crossing vertices in metres, sorted by XYZ across all mesh blocks.
+    // Stop map updates before extraction. The minimum TSDF weight must be finite and nonnegative.
+    std::vector<Vec3> GetMeshVertices(float minimum_weight = 1.0F) const;
+
     // max_points==0 returns all; otherwise uniformly thin to at most that count.
     // total_available reports the unthinned count when supplied.
     std::vector<SurfacePoint> GetSurfacePoints(const SurfaceOptions& options = {},

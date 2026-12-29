@@ -66,7 +66,7 @@ ros2 launch navigation_bridge navigation_bridge_launch.py \
 
 ### 配置 CosPlace 和 ALIKED
 
-原生描述子地图只需 LAS2。已有 CosPlace + ALIKED 地图时，请确认所用模型与建图时一致。
+请确认 CosPlace 和 ALIKED 模型与建图时一致。仅局部导航时只需 LAS2。
 下列步骤适用于 500 个关键点、128 维描述子的 ALIKED 模型。不能直接换用 TopK 512 模型。
 
 **先确认运行库。** ALIKED 的 `DeformConv` 算子需要配套的 K3 推理运行库。
@@ -111,15 +111,13 @@ runtime="$HOME/.local/share/spacemit/aliked_runtime_k3"
 此检查验证 ALIKED 的初始化。实际重定位还需验证相机标定、地图和实时特征。
 重定位查询只提取图像特征。实时深度由 LAS2 节点计算，沿用建图时的 LAS2 模型。
 
-集成启动时，`vio_node` 使用原生描述子，启动脚本为该子进程屏蔽独立 SDK 的学习模型环境变量。
+导航时，`vio_node` 只负责跟踪，启动脚本会隔离独立 SDK 的模型环境变量。
 重定位节点按以下参数加载模型。直接用 `ros2 run` 启动节点时，请检查终端中已有的
 `SPACEMIT_COSPLACE_CONFIG`、`SPACEMIT_COSPLACE_MODEL`、
 `SPACEMIT_LEARNED_MANIFEST` 和 `SPACEMIT_VSLAM_MODEL_DIR`。
 
 使用[已有地图导航](navigation_workflow.md#已有配套地图时快速启动-go2)时，
-按该节传入配置。仅单独运行重定位节点时，先执行
-`models="$HOME/.cache/models/vision"`，再将以下参数追加到
-[独立重定位命令](../../README.md#保存视觉定位地图)的 `--ros-args` 后。
+按该节传入配置。[独立重定位命令](../../README.md#保存视觉定位地图)使用以下三个参数。
 
 ```bash
 -p cosplace_config_file:="$models/cosplace/cosplace.yaml" \

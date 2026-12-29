@@ -30,6 +30,9 @@ CPU_SETS = {
 BACKEND = "VIO_BACKEND_CPU"
 THREADS = "SPACEMIT_EP_INTRA_THREAD_NUM"
 WORKER = "SPACEMIT_EP_INTRA_THREAD_AFFINITY"
+SDK_DEFAULT_FLAGS = (
+    "VIO_LK_RVV", "VIO_WEAK_SUPPORT", "VIO_RECOVER_BEFORE_RESET", "VIO_RECAPTURE_KEYFRAME",
+)
 
 # Capture SCAN parameters without connecting the test to the robot's controller.
 SCAN_LAUNCH = """
@@ -78,7 +81,7 @@ def expand_graph(monkeypatch, tmp_path):
                         lambda self, context: perform_substitutions(context, self.executable))
     monkeypatch.setattr(ExecuteProcess, "execute", capture_process)
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    for key in (BACKEND, THREADS, WORKER):
+    for key in (BACKEND, THREADS, WORKER, *SDK_DEFAULT_FLAGS):
         monkeypatch.delenv(key, raising=False)
 
     def launch_graph(launch="navigation", unavailable=(), **options):
@@ -115,6 +118,19 @@ def _check_live_vio(params, bridge=True, ingress=True):
     assert params["separate_stereo_ingress"] is ingress
     assert params["enable_external_propagation"] is False
     assert params["enable_stationary_initialization"] is False
+
+def test_vio_frontend_profiles(expand_graph):
+    """Keep distinct detector budgets and use SDK defaults for LK and recovery."""
+    contract = runpy.run_path(str(BRINGUP / "launch/vio_las2_mapping_launch.py"))
+    for offline in (False, True):
+        nodes = contract["reconstruction_node_options"](offline_mapping=offline)
+        vio = next(node for node in nodes if node["executable"] == "vio_node")
+        env = vio["additional_env"]
+        assert env["SPACEMIT_VSLAM_DETECTOR"] == ("gftt" if offline else "fast")
+        assert env["SPACEMIT_VSLAM_MAX_FEATURES"] == ("512" if offline else "384")
+        assert all(key not in env for key in SDK_DEFAULT_FLAGS)
+    for process in expand_graph(profile="saved_map").values():
+        assert all(key not in process.final_env for key in SDK_DEFAULT_FLAGS)
 
 @pytest.mark.parametrize("profile", ["local", "saved_map"])
 @pytest.mark.parametrize("enabled", [False, True])
@@ -221,6 +237,7 @@ def test_replay_ignores_go2_affinity(expand_graph, replay_session, tmp_path):
     for process in processes.values():
         assert "taskset" not in process.final_cmd
         assert BACKEND not in process.final_env
+    assert "VIO_LK_RVV" not in processes["vio_node"].final_env
     vio = _read_params(processes["vio_node"])
     assert vio["rotation_bridge_enabled"] is False
     assert vio["separate_stereo_ingress"] is False
@@ -285,6 +302,56 @@ def test_bridge_without_planning(expand_graph):
     }
     _check_live_vio(_read_params(processes["vio_node"]))
 
+@pytest.mark.parametrize("video", [False, True])
+def test_navigation_site_loads_one_map(expand_graph, tmp_path, video):
+    """The saved visual map, calibration, alignment and planner must use the same site."""
+    site = tmp_path / "warehouse"
+    (site / "visual").mkdir(parents=True)
+    (site / "visual/map.bin").touch()
+    (site / "planning").mkdir()
+    (site / "planning/nav_map.npz").touch()
+    (site / "calibration.yaml").touch()
+    config = json.loads((CAMERA / "usb_stereo_4000x1200.json").read_text(encoding="utf-8"))
+    for side in ("left", "right"):
+        config["streams"][side]["topic"] = f"/stereo/{side}"
+        config["streams"][side]["output"] = {"width": 960, "height": 600}
+    (site / "camera.json").write_text(json.dumps(config), encoding="utf-8")
+    (site / "map_from_visual_map.json").write_text(json.dumps({
+        "map_from_visual_map": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    }), encoding="utf-8")
+    processes = expand_graph(
+        site_directory=str(site), visual_map_directory="", tomogram_file="",
+        visual_map_is_planning_map="false", input_file=__file__ if video else "",
+    )
+    camera = _read_params(processes["camera_mpp_publisher"])
+    assert camera["config_file"] == str(site / "camera.json")
+    if video:
+        assert camera["input_file"] == str(Path(__file__).resolve())
+        assert camera["file_packet_reader"] == "libavformat"
+    vio = _read_params(processes["vio_node"])
+    assert vio["calibration_file"] == str(site / "calibration.yaml")
+    location = _read_params(processes["relocalization_node"])
+    for node in (vio, location):
+        assert (node["image_width"], node["image_height"]) == (960, 600)
+        assert (node["left_topic"], node["right_topic"]) == ("/stereo/left", "/stereo/right")
+    assert location["map_directory"] == str(site / "visual")
+    assert location["calibration_file"] == str(site / "calibration.yaml")
+    assert str(site / "planning/nav_map.npz") in Path(
+        processes["navigation_global_route"].final_cmd[-1]).read_text(encoding="utf-8")
+
+def test_incomplete_site_is_not_a_navigation_map(expand_graph, tmp_path):
+    """A partial mapping pass must never select the local-only profile."""
+    site = tmp_path / "partial"
+    site.mkdir()
+    (site / "calibration.yaml").touch()
+    (site / "camera.json").write_bytes((CAMERA / "usb_stereo_4000x1200.json").read_bytes())
+    (site / "visual").mkdir()
+    with pytest.raises(ValueError, match=r"Missing CosPlace \+ ALIKED map"):
+        expand_graph(site_directory=str(site), visual_map_is_planning_map="false")
+    (site / "visual/map.bin").touch()
+    with pytest.raises(ValueError, match="map_from_visual_map_file"):
+        expand_graph(site_directory=str(site), visual_map_is_planning_map="false")
+
 def test_saved_map_requires_explicit_registration(expand_graph):
     with pytest.raises(ValueError, match="map_from_visual_map_file"):
         expand_graph(profile="saved_map", visual_map_is_planning_map="false")
@@ -318,6 +385,16 @@ def test_native_vio_model_isolation(expand_graph, monkeypatch, launch, replay_se
         for name in ("cosplace_config_file", "cosplace_model_file", "aliked_manifest_file"):
             assert params[name] == str(Path(__file__).resolve())
 
+@pytest.mark.parametrize("option", ["slam_map_save_directory", "slam_map_load_directory"])
+def test_live_visual_map_uses_localization_models(expand_graph, tmp_path, option):
+    """Map I/O needs the same models as the offline builder and the relocalizer."""
+    processes = expand_graph("vio_las2_mapping", slam_enabled="true",
+                             **{option: str(tmp_path / "visual")})
+    environment = processes["vio_node"].final_env
+    for key in ("SPACEMIT_COSPLACE_CONFIG", "SPACEMIT_COSPLACE_MODEL",
+                "SPACEMIT_LEARNED_MANIFEST"):
+        assert environment[key] == str(Path(__file__).resolve())
+
 @pytest.mark.parametrize("domain", [None, "201"])
 def test_planner_inherits_ros_domain(expand_graph, monkeypatch, domain):
     """The standard and standalone planner launches share the caller's domain by default."""
@@ -345,13 +422,10 @@ def test_saved_map_rejects_missing_model(expand_graph):
     with pytest.raises(ValueError, match="cosplace_model_file"):
         expand_graph(profile="saved_map", cosplace_model_file="")
 
-def test_saved_map_accepts_native_descriptors(expand_graph):
-    processes = expand_graph(profile="saved_map", cosplace_config_file="",
-                             cosplace_model_file="", aliked_manifest_file="")
-    params = _read_params(processes["relocalization_node"])
-    assert "cosplace_config_file" not in params
-    assert "cosplace_model_file" not in params
-    assert "aliked_manifest_file" not in params
+def test_saved_map_requires_learned_models(expand_graph):
+    with pytest.raises(ValueError, match="cosplace_config_file"):
+        expand_graph(profile="saved_map", cosplace_config_file="",
+                     cosplace_model_file="", aliked_manifest_file="")
 
 def test_live_desktop_without_navigation_or_streaming(expand_graph):
     processes = expand_graph(

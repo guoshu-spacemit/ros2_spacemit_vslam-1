@@ -4,6 +4,7 @@
  */
 #include "camera_mpp_publisher.h"
 #include "imu_transport.h"
+#include "mjpeg_packet_reader.h"
 #include "nav_msgs/msg/odometry.hpp"
 #include "rclcpp/executors/multi_threaded_executor.hpp"
 #include "sensor_msgs/msg/imu.hpp"
@@ -144,6 +145,13 @@ protected:
                 throw std::runtime_error(
                     "invalid replay prefeed/lookahead bound (sum must be <=48)");
             LoadSource();
+            if (indexing_)
+            {
+                publish_imu_ = false;
+                if (CameraMppPublisher::on_configure(state) != CallbackReturn::SUCCESS)
+                    throw std::runtime_error("cannot configure camera for MP4 indexing");
+                return CallbackReturn::SUCCESS;
+            }
             publish_imu_ = get_parameter("replay_publish_imu").as_bool();
             require_pose_subscriber_ = get_parameter("replay_require_pose_subscriber").as_bool();
             const auto requested_inflight = get_parameter("replay_max_inflight").as_int();
@@ -284,6 +292,8 @@ protected:
         if (!original_mp4_)
             config_.decoder_input_pool.enabled = false;
         config_.full_enabled = get_parameter("replay_publish_full").as_bool();
+        if (indexing_)
+            source_timestamp_reference_ = config_.timestamp_source;
         if (original_mp4_ && source_timestamp_reference_ != config_.timestamp_source)
             throw std::runtime_error("source manifest exposure reference disagrees "
                                     "with camera configuration");
@@ -357,12 +367,18 @@ protected:
         }
     }
 
-    bool IsRawImuEnabled() const override { return bool(raw_); }
+    bool IsRawImuEnabled() const override { return indexing_ || bool(raw_); }
 
     bool IsFusedImuEnabled() const override { return bool(fused_); }
 
     bool WriteImu(my_sensor_msgs::msg::Imu& source, bool fused) override
     {
+        if (indexing_)
+        {
+            if (!first_imu_ns_)
+                first_imu_ns_ = last_imu_timestamp_ns_;
+            return true;
+        }
         // Validate the complete camera tail, but do not fill VIO's bounded
         // pending IMU queue after its final Track has already completed.
         if (acknowledged_ == targets_.size())
@@ -520,6 +536,18 @@ private:
     {
         const auto source = get_parameter("offline_source_manifest").as_string();
         const auto session = get_parameter("session_directory").as_string();
+        const auto input = get_parameter("input_file").as_string();
+        if (!input.empty())
+        {
+            if (!source.empty() || !session.empty())
+                throw std::runtime_error("input_file indexing requires no replay manifest");
+            video_ = std::filesystem::canonical(input);
+            if (!std::filesystem::is_regular_file(video_) ||
+                std::filesystem::exists(output_ / "timestamps.txt"))
+                throw std::runtime_error("expected a video file and a new timestamp index");
+            indexing_ = original_mp4_ = true;
+            return;
+        }
         if (!source.empty())
         {
             if (!session.empty())
@@ -958,81 +986,125 @@ private:
         }
     }
 
+    // MP4 sample tags on older cameras can say mp4v even for JPEG. Use the same
+    // validated, unmodified packet reader as normal camera playback. During indexing
+    // only the bounded set of VDEC inputs awaiting a decoded image is retained.
+    void FeedVideo()
+    {
+        MjpegPacketReader reader(video_.string(), config_.width, config_.height,
+            [this] { return stopping_.load() || !rclcpp::ok(); });
+        MjpegPacketReader::Packet packet;
+        std::size_t index = 0;
+        while (reader.Next(&packet))
+        {
+            Wait([this, index]
+                { return index < decoded_count_.load() + static_cast<std::size_t>(prefeed_); },
+                "bounded decoder prefeed credit", true);
+            if (indexing_)
+            {
+                if (index > std::numeric_limits<std::uint32_t>::max())
+                    throw std::runtime_error("recording exceeds the frame index range");
+                std::lock_guard<std::mutex> lock(mutex_);
+                pending_packets_.push_back({static_cast<std::uint32_t>(index), 0,
+                    packet.pts_us, packet.bytes, false});
+            }
+            else if (index >= frames_.size() || frames_[index].pts != packet.pts_us ||
+                frames_[index].bytes != packet.bytes)
+                throw std::runtime_error("video changed at packet " + std::to_string(index));
+            StreamBufferInfo compressed{};
+            compressed.pu8Addr = const_cast<std::uint8_t*>(packet.data);
+            compressed.u32Size = packet.bytes;
+            compressed.bKeyFrame = MPP_TRUE;
+            compressed.eCodecType = MPP_STREAM_CODEC_MJPEG;
+            compressed.u64PTS = packet.pts_us;
+            compressed.u32Width = config_.width;
+            compressed.u32Height = config_.height;
+            Send(compressed);
+            sent_count_ = ++index;
+        }
+        if (!index || (!indexing_ && index != frames_.size()))
+            throw std::runtime_error("incomplete MP4 packet stream");
+    }
+
+    void FeedSession()
+    {
+        Input input;
+        if (!input.format || !input.packet)
+            throw std::bad_alloc();
+        input.format->interrupt_callback = {[](void* opaque) -> int
+            {
+                auto* self = static_cast<SessionReplayPublisher*>(opaque);
+                return self->stopping_.load() || !rclcpp::ok() ||
+                    Steady::now().time_since_epoch().count() > self->io_deadline_.load();
+            },
+            this};
+        io_deadline_ = (Steady::now() + timeout_).time_since_epoch().count();
+        if (avformat_open_input(&input.format, video_.c_str(), nullptr, nullptr) < 0 ||
+            avformat_find_stream_info(input.format, nullptr) < 0)
+            throw std::runtime_error("cannot open/probe source MJPEG container");
+        if (input.format->nb_streams != 1 ||
+            input.format->streams[0]->codecpar->codec_id != AV_CODEC_ID_MJPEG)
+            throw std::runtime_error("expected one original MJPEG stream");
+        auto* stream = input.format->streams[0];
+        if (stream->codecpar->width != config_.width ||
+            stream->codecpar->height != config_.height)
+            throw std::runtime_error("MJPEG dimensions disagree with camera snapshot");
+        std::size_t index = 0;
+        std::int64_t last_pts = -1;
+        for (;;)
+        {
+            Wait([this, index]
+                { return index < decoded_count_.load() + static_cast<std::size_t>(prefeed_); },
+                "bounded decoder prefeed credit", true);
+            io_deadline_ = (Steady::now() + timeout_).time_since_epoch().count();
+            const auto result = av_read_frame(input.format, input.packet);
+            if (result == AVERROR_EOF)
+                break;
+            if (result < 0)
+                throw std::runtime_error("MJPEG container packet read failed");
+            if (index >= frames_.size())
+                throw std::runtime_error("container has more packets than camera index");
+            const auto& row = frames_[index];
+            const auto nominal_pts = av_rescale_q(row.stamp - frames_.front().stamp,
+                AVRational{1, 1000000000}, stream->time_base);
+            const bool adjusted = nominal_pts <= last_pts;
+            const auto expected_pts = adjusted ? last_pts + 1 : nominal_pts;
+            const auto& packet = *input.packet;
+            const bool pts_match = packet.pts == expected_pts && row.adjusted == adjusted;
+            if (packet.stream_index != 0 || !pts_match ||
+                (packet.flags & AV_PKT_FLAG_CORRUPT) != 0 ||
+                packet.size != static_cast<int>(row.bytes) || packet.size < 4 ||
+                packet.data[0] != 0xff || packet.data[1] != 0xd8 ||
+                packet.data[packet.size - 2] != 0xff || packet.data[packet.size - 1] != 0xd9)
+                throw std::runtime_error(
+                    "container packet/index mismatch at row " + std::to_string(index));
+            StreamBufferInfo compressed{};
+            compressed.pu8Addr = packet.data;
+            compressed.u32Size = row.bytes;
+            compressed.bKeyFrame = MPP_TRUE;
+            compressed.eCodecType = MPP_STREAM_CODEC_MJPEG;
+            compressed.u64PTS = row.pts;
+            compressed.u32Width = config_.width;
+            compressed.u32Height = config_.height;
+            Send(compressed);  // Original packet bytes; no bitstream filter or
+                                // re-encoding.
+            ++index;
+            sent_count_ = index;
+            last_pts = expected_pts;
+            av_packet_unref(input.packet);
+        }
+        if (index != frames_.size())
+            throw std::runtime_error("container ended before camera index");
+    }
+
     void Feed()
     {
         try
         {
-            Input input;
-            if (!input.format || !input.packet)
-                throw std::bad_alloc();
-            input.format->interrupt_callback = {[](void* opaque) -> int
-                {
-                    auto* self = static_cast<SessionReplayPublisher*>(opaque);
-                    return self->stopping_.load() || !rclcpp::ok() ||
-                        Steady::now().time_since_epoch().count() > self->io_deadline_.load();
-                },
-                this};
-            io_deadline_ = (Steady::now() + timeout_).time_since_epoch().count();
-            if (avformat_open_input(&input.format, video_.c_str(), nullptr, nullptr) < 0 ||
-                avformat_find_stream_info(input.format, nullptr) < 0)
-                throw std::runtime_error("cannot open/probe source MJPEG container");
-            if (input.format->nb_streams != 1 ||
-                input.format->streams[0]->codecpar->codec_id != AV_CODEC_ID_MJPEG)
-                throw std::runtime_error("expected one original MJPEG stream");
-            auto* stream = input.format->streams[0];
-            if (stream->codecpar->width != config_.width ||
-                stream->codecpar->height != config_.height)
-                throw std::runtime_error("MJPEG dimensions disagree with camera snapshot");
-            std::size_t index = 0;
-            std::int64_t last_pts = -1;
-            for (;;)
-            {
-                Wait([this, index]
-                    { return index < decoded_count_.load() + static_cast<std::size_t>(prefeed_); },
-                    "bounded decoder prefeed credit", true);
-                io_deadline_ = (Steady::now() + timeout_).time_since_epoch().count();
-                const auto result = av_read_frame(input.format, input.packet);
-                if (result == AVERROR_EOF)
-                    break;
-                if (result < 0)
-                    throw std::runtime_error("MJPEG container packet read failed");
-                if (index >= frames_.size())
-                    throw std::runtime_error("container has more packets than camera index");
-                const auto& row = frames_[index];
-                const auto nominal_pts = av_rescale_q(row.stamp - frames_.front().stamp,
-                    AVRational{1, 1000000000}, stream->time_base);
-                const bool adjusted = nominal_pts <= last_pts;
-                const auto expected_pts = adjusted ? last_pts + 1 : nominal_pts;
-                const auto& packet = *input.packet;
-                const bool pts_match = original_mp4_
-                    ? packet.pts >= 0 &&
-                        av_rescale_q(packet.pts, stream->time_base, AVRational{1, 1000000}) ==
-                            static_cast<std::int64_t>(row.pts)
-                    : packet.pts == expected_pts && row.adjusted == adjusted;
-                if (packet.stream_index != 0 || !pts_match ||
-                    (packet.flags & AV_PKT_FLAG_CORRUPT) != 0 ||
-                    packet.size != static_cast<int>(row.bytes) || packet.size < 4 ||
-                    packet.data[0] != 0xff || packet.data[1] != 0xd8 ||
-                    packet.data[packet.size - 2] != 0xff || packet.data[packet.size - 1] != 0xd9)
-                    throw std::runtime_error(
-                        "container packet/index mismatch at row " + std::to_string(index));
-                StreamBufferInfo compressed{};
-                compressed.pu8Addr = packet.data;
-                compressed.u32Size = row.bytes;
-                compressed.bKeyFrame = MPP_TRUE;
-                compressed.eCodecType = MPP_STREAM_CODEC_MJPEG;
-                compressed.u64PTS = row.pts;
-                compressed.u32Width = config_.width;
-                compressed.u32Height = config_.height;
-                Send(compressed);  // Original packet bytes; no bitstream filter or
-                                    // re-encoding.
-                ++index;
-                sent_count_ = index;
-                last_pts = expected_pts;
-                av_packet_unref(input.packet);
-            }
-            if (index != frames_.size())
-                throw std::runtime_error("container ended before camera index");
+            if (original_mp4_)
+                FeedVideo();
+            else
+                FeedSession();
             StreamBufferInfo eos{};
             eos.bEndOfStream = MPP_TRUE;
             eos.eCodecType = MPP_STREAM_CODEC_MJPEG;
@@ -1061,7 +1133,7 @@ private:
             const auto result = VDEC_GetFrame(vdec_channel_id_, &frame->frame, 100);
             if (result == ERR_VDEC_EOS)
             {
-                if (index != frames_.size())
+                if (index != (indexing_ ? sent_count_.load() : frames_.size()))
                     throw std::runtime_error("VDEC dropped frames before EOS");
                 return nullptr;
             }
@@ -1073,17 +1145,58 @@ private:
             if (Steady::now() >= deadline)
                 throw std::runtime_error("timeout: decoded frame/EOS");
         }
+        if (indexing_)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (pending_packets_.empty() || pending_packets_.front().id != index)
+                throw std::runtime_error("decoded image has no matching input packet");
+            frames_.push_back(pending_packets_.front());
+            pending_packets_.pop_front();
+        }
         if (index >= frames_.size() || frame->frame.stVFrame.u64PTS != frames_[index].pts)
             throw std::runtime_error(
                 "decoded PTS mismatch/drop at camera row " + std::to_string(index));
-        const auto& row = frames_[index];
-        if (!ProcessDecoded(frame->frame, row.id, row.stamp, false))
+        auto& row = frames_[index];
+        // MP4 has relative time only. A fixed positive epoch makes repeated runs
+        // identical and leaves room for IMU measurements before the first exposure.
+        constexpr std::int64_t kFirstExposureNs = 1000000000LL;
+        std::optional<std::int64_t> reference;
+        if (!indexing_)
+            reference = row.stamp;
+        else if (!index)
+            reference = kFirstExposureNs;
+        const auto stamp = ProcessDecoded(frame->frame, row.id, reference, false);
+        if (!stamp)
             throw std::runtime_error(
                 "invalid embedded metadata at camera row " + std::to_string(index));
+        if (indexing_)
+        {
+            row.stamp = stamp->nanoseconds();
+            if (index && row.stamp <= frames_[index - 1].stamp)
+                throw std::runtime_error("non-monotonic embedded exposure timestamp");
+        }
         ImuDelivered();
         ++decoded_count_;
         cv_.notify_all();
         return frame;
+    }
+
+    // Preserve every exposure, including the tail beyond the last IMU measurement.
+    // The mapping launch selects the covered interval after applying the time shift.
+    void IndexVideo()
+    {
+        while (Decode())
+        {
+        }
+        if (!first_imu_ns_ || imu_backward_count_ || imu_invalid_sample_count_)
+            throw std::runtime_error("missing or invalid embedded IMU measurements");
+        std::ofstream index(output_ / "timestamps.txt");
+        index << "frame_index timestamp_ns source_pts_us packet_size status\n";
+        for (const auto& row : frames_)
+            index << row.id << ' ' << row.stamp << ' ' << row.pts << ' ' << row.bytes << " ok\n";
+        index.close();
+        if (!index)
+            throw std::runtime_error("cannot save video timestamp index");
     }
 
     void RunWindow()
@@ -1211,14 +1324,17 @@ private:
         std::string error;
         try
         {
-            Discover();
+            if (!indexing_)
+                Discover();
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 control_.Start();
                 PublishControlLocked();
             }
             feeder_ = std::thread([this] { Feed(); });
-            if (window_)
+            if (indexing_)
+                IndexVideo();
+            else if (window_)
             {
                 RunWindow();
             }
@@ -1412,6 +1528,11 @@ private:
             file << "{\"complete\":" << (error.empty() ? "true" : "false")
                 << ",\"camera_frames\":" << decoded_count_.load() << ",\"source_kind\":\""
                 << (original_mp4_ ? "original_mp4" : "recorded_session") << '"'
+                << ",\"indexed\":" << (indexing_ ? "true" : "false")
+                << ",\"first_imu_ns\":" << first_imu_ns_
+                << ",\"last_imu_ns\":" << last_imu_timestamp_ns_
+                << ",\"imu_samples\":" << imu_raw_write_successes_
+                << ",\"timeshift_cam_imu_ns\":" << time_alignment_.GetShiftNs()
                 << ",\"publish_imu\":" << (publish_imu_ ? "true" : "false")
                 << ",\"frozen_pose_rows\":" << poses_.size()
                 << ",\"max_inflight\":" << max_inflight_
@@ -1472,6 +1593,9 @@ private:
     int capture_every_{8};
     std::unique_ptr<replay::EmbeddedImuSidecar> imu_sidecar_;
     std::size_t imu_tail_samples_{0};
+    bool indexing_{false};
+    std::uint64_t first_imu_ns_{0};
+    std::deque<replay::Frame> pending_packets_;
     std::vector<replay::Frame> frames_;
     std::vector<replay::Target> targets_;
     std::vector<replay::Pose> poses_;

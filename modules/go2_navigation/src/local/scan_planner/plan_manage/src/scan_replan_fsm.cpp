@@ -2,10 +2,6 @@
  * @file scan_replan_fsm.cpp
  * @brief Select local goals and manage SCAN trajectory replanning.
  *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * 2026-12-20: Standardized SDK naming and formatting.
- * 2026-12-21: Inherit the ROS domain for native DDS by default.
- * Updated trajectory reuse on 2026-12-01 and route lookahead on 2026-12-02.
  * Includes code from EGO-Planner (GPLv3).
  */
 #include <algorithm>

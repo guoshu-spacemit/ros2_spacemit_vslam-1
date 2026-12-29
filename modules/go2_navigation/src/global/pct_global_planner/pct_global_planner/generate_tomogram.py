@@ -1,6 +1,3 @@
-# The 2026-11-23 Go2 import pairs PCT CPU tomography with local PCD and NPZ handling.
-# 2026-12-20: SpacemiT aligned this module with SDK Python conventions.
-# 2026-12-21: SpacemiT corrected the modification date.
 """Registered PCD to safe NPZ through PCT's complete CPU tomography stages.
 
 SPDX-License-Identifier: GPL-2.0-or-later

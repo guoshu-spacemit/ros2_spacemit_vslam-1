@@ -1,8 +1,3 @@
-# The 2026-11-23 Go2 import adapts PCT's layer layout, gateways and coordinates.
-# 2026-11-30: Added soft costs and selection of reachable map elevations.
-# 2026-12-01: Applied distance-based obstacle costs in native route searches.
-# 2026-12-20: SpacemiT aligned this module with SDK Python conventions.
-# 2026-12-21: SpacemiT corrected the modification date.
 """Validated PCT tomograms and original C++ multilayer A* routes.
 
 SPDX-License-Identifier: GPL-2.0-or-later

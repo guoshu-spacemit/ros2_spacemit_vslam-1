@@ -1,6 +1,3 @@
-# SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
-# 2026-12-20: Standardized SDK Python formatting.
-# Added checks for planner initialization and clean shutdown.
 """Smoke-test that the migrated planner accepts its ROS 2 parameter file."""
 
 import os

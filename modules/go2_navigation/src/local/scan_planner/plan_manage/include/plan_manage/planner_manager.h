@@ -2,10 +2,6 @@
  * @file planner_manager.h
  * @brief Build and validate local trajectories and their reference paths.
  *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * 2026-12-20: Standardized SDK naming and formatting.
- * 2026-12-21: Corrected the modification date.
- * Added spline warm-start parameters on 2026-12-01.
  * Includes code from EGO-Planner (GPLv3).
  */
 #ifndef PLANNER_MANAGER_H

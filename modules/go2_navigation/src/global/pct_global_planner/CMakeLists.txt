@@ -1,7 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# 2026-12-19: Document the SDK cross-build support for the native Python module.
-# 2026-12-21: SpacemiT added the pybind11 license for the installed native extension.
-# 2026-12-21: SpacemiT added the saved-map navigation coordinator.
 cmake_minimum_required(VERSION 3.16)
 project(pct_global_planner)
 

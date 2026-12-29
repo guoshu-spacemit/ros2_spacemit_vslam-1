@@ -3,12 +3,6 @@
  * @brief Expose multilayer A* search and elevation maps to the PCT Python planner.
  */
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Go2 integration changes:
-// 2026-11-30: Expose reachable surface goal selection to Python.
-// 2026-12-01: Allow the caller to disable the legacy minimum step cost.
-// 2026-12-19: Document the SDK file header and formatting changes.
-// 2026-12-20: Renamed the map validation function and aligned its calls.
-// 2026-12-21: SpacemiT updated the modification record.
 #include <cmath>
 #include <stdexcept>
 #include <pybind11/eigen.h>

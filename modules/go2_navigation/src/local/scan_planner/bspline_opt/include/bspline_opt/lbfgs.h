@@ -2,10 +2,6 @@
  * @file lbfgs.h
  * @brief Minimize the trajectory objective with the L-BFGS method.
  *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * Renamed the header, updated its guard and reformatted the implementation.
- * 2026-12-20: Updated the SDK naming and formatting.
- * 2026-12-21: Left the unused previous gradient unnamed in the line search callback.
  * The L-BFGS implementation retains the following MIT license.
  *
  * The MIT License

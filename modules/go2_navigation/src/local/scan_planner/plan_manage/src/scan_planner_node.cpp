@@ -1,11 +1,6 @@
 /**
  * @file scan_planner_node.cpp
  * @brief Start the ROS 2 SCAN local planner.
- *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * 2026-12-20: Standardized SDK naming and formatting.
- * 2026-12-21: Corrected the modification date.
- * Reformatted the node entry point and added file documentation.
  */
 #include <memory>
 #include <exception>

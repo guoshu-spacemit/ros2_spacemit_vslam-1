@@ -1,9 +1,3 @@
-# Go2 planner changes:
-# 2026-11-27: Retain the last successful route when a new request fails.
-# 2026-11-30: Support soft costs and reachable map elevations.
-# 2026-12-01: Expose distance-based obstacle penalties.
-# 2026-12-20: SpacemiT aligned this module with SDK Python conventions.
-# 2026-12-21: SpacemiT corrected the modification date.
 """World-frame body odometry / goals to cancellable PCT ground routes.
 
 SPDX-License-Identifier: GPL-2.0-or-later

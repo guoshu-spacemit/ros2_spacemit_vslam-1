@@ -2,10 +2,6 @@
  * @file grid_map.h
  * @brief Build the local occupancy map from synchronized odometry and sensor data.
  *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * 2026-12-20: Standardized SDK naming and formatting.
- * 2026-12-21: Removed declarations for two unavailable grid operations.
- * Added support for shared map visualization on 2026-12-09.
  * Includes code from EGO-Planner (GPLv3).
  */
 #ifndef GRID_MAP_H

@@ -2,12 +2,7 @@
  * @file dyn_a_star.cpp
  * @brief Search the local occupancy grid for a collision-free path.
  *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * 2026-12-20: Standardized SDK naming and formatting.
- * 2026-12-21: Released the pointer arrays and handled incomplete node pools.
- * Reformatted the A* implementation and added file documentation.
  * Includes code from EGO-Planner (GPLv3).
- * Attribution and modification notice added on 2026-12-19.
  */
 #include "path_searching/dyn_a_star.h"
 #include <algorithm>

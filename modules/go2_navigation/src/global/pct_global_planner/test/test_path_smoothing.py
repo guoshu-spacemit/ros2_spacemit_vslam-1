@@ -1,7 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# 2026-11-30: Test smoothing with soft costs.
-# 2026-12-20: SpacemiT aligned this module with SDK Python conventions.
-# 2026-12-21: SpacemiT corrected the modification date.
 """Synthetic checks for visibility shortcuts and collision-checked XY rounding."""
 
 import numpy as np

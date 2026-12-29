@@ -2,10 +2,6 @@
  * @file raycast.h
  * @brief Traverse grid cells along sensor rays for occupancy updates.
  *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * 2026-12-20: Standardized SDK naming and formatting.
- * 2026-12-21: Matched the public Signum declaration to the integer voxel step.
- * Added integer voxel stepping on 2026-12-03.
  * Includes code from EGO-Planner (GPLv3).
  */
 #ifndef RAYCAST_H

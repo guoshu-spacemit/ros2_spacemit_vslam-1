@@ -1,7 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# 2026-11-30: Test the selection of reachable map elevations.
-# 2026-12-20: SpacemiT aligned this module with SDK Python conventions.
-# 2026-12-21: SpacemiT corrected the modification date.
 """Meaningful geometry/format/retry checks against PCT's native C++ search."""
 
 import warnings

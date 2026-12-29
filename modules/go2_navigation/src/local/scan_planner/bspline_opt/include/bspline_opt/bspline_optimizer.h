@@ -2,12 +2,7 @@
  * @file bspline_optimizer.h
  * @brief Optimize collision-free B-spline control points for local planning.
  *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * 2026-12-20: Standardized SDK naming and formatting.
- * 2026-12-21: Exposed only implemented optimizer operations and moved L-BFGS to the source.
- * Updated header guards and the L-BFGS include path.
  * Includes code from EGO-Planner (GPLv3).
- * Attribution and modification notice added on 2026-12-19.
  */
 #ifndef BSPLINE_OPTIMIZER_H
 #define BSPLINE_OPTIMIZER_H

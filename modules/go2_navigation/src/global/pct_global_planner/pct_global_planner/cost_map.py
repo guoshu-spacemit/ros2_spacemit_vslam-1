@@ -1,7 +1,3 @@
-# 2026-11-30: Added shared obstacle and soft traversal costs for the Go2 planner.
-# 2026-12-01: Added bounded, distance-based decay of obstacle penalties.
-# 2026-12-20: SpacemiT aligned this module with SDK Python conventions.
-# 2026-12-21: SpacemiT corrected the modification date.
 """Build binary PCT traversal costs with optional obstacle inflation.
 
 SPDX-License-Identifier: GPL-2.0-or-later

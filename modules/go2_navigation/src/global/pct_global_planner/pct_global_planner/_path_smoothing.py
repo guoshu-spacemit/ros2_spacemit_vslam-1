@@ -1,7 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# 2026-11-30: Limit soft traversal costs when smoothing routes in the Go2 planner.
-# 2026-12-20: SpacemiT aligned this module with SDK Python conventions.
-# 2026-12-21: SpacemiT corrected the modification date.
 """Visibility simplification and checked XY corner rounding on observed ground.
 
 The supplied mask defines obstacles. Every output sample keeps an actual ground

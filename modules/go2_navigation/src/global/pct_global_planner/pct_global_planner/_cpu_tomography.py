@@ -1,8 +1,3 @@
-# The 2026-11-23 Go2 import isolates two functions from PCT-SCAN-ROS2's
-# generate_pct_tomogram.py. The command-line interface and file I/O are separate.
-# 2026-12-19: Added this extraction notice. See NOTICE for the source revision.
-# 2026-12-20: SpacemiT aligned this module with SDK Python conventions.
-# 2026-12-21: SpacemiT corrected the modification date.
 """PCT-SCAN-ROS2 CPU equivalents of PCT tomography CUDA stages.
 
 SPDX-License-Identifier: GPL-2.0-or-later

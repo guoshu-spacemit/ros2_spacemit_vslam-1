@@ -17,6 +17,7 @@ endif()
 
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 install(FILES scripts/stereo_layout.py scripts/rtsp_backend.py scripts/mpp_runtime.py
+  scripts/offline_pgo_map.py
   DESTINATION share/${PROJECT_NAME}/scripts)
 install(
   FILES scripts/calibration_bundle.py scripts/run_detached_launch.py scripts/stereo_layout.py
@@ -39,6 +40,7 @@ install(
     scripts/reconstruction_video_config.py
     scripts/run_checked_launch.py
     scripts/run_vio_replay.sh
+    scripts/run_offline_pgo_mapping.sh
     scripts/replay_keyboard.py
     scripts/check_vio_replay.py
     scripts/go2_irq_affinity.py

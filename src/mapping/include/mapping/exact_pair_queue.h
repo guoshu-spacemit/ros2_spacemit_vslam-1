@@ -30,9 +30,10 @@ public:
     };
 
     ExactPairQueue(
-        std::size_t first_capacity, std::size_t second_capacity, std::size_t ready_capacity)
+        std::size_t first_capacity, std::size_t second_capacity, std::size_t ready_capacity,
+        bool ordered_first = false)
         : first_capacity_(first_capacity), second_capacity_(second_capacity),
-            ready_capacity_(ready_capacity)
+            ready_capacity_(ready_capacity), ordered_first_(ordered_first)
     {
         if (first_capacity == 0 || second_capacity == 0 || ready_capacity == 0)
         {
@@ -68,11 +69,17 @@ public:
         Trim(second_, second_capacity_);
     }
 
-    bool IsReady() const { return !ready_.empty(); }
+    bool IsReady() const
+    {
+        // Frozen poses arrive in source order on a reliable stream. A later LAS2
+        // worker may finish first, but cannot retire an earlier pending pose.
+        return !ready_.empty() && (!ordered_first_ || first_.empty() ||
+            first_.begin()->first > ready_.begin()->first);
+    }
 
     std::optional<Pair> Pop()
     {
-        if (ready_.empty())
+        if (!IsReady())
         {
             return std::nullopt;
         }
@@ -133,6 +140,7 @@ private:
     const std::size_t first_capacity_;
     const std::size_t second_capacity_;
     const std::size_t ready_capacity_;
+    const bool ordered_first_;
     std::map<std::int64_t, First> first_;
     std::map<std::int64_t, Second> second_;
     std::map<std::int64_t, Pair> ready_;

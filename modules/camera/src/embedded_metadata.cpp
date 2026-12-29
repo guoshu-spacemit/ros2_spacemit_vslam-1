@@ -1,5 +1,4 @@
 // Decode embedded exposure timestamps and IMU samples from stereo frames.
-// SpacemiT modified marker decoding to distinguish gray and white data cells.
 
 #include "spacemit_camera/embedded_metadata.h"
 

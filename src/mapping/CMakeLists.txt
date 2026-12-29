@@ -39,6 +39,7 @@ add_library(mapping_component SHARED
   src/gles_render_pipeline.cpp
   src/mouse_input.cpp
   src/performance_hud.cpp
+  src/surface_pcd.cpp
   src/mapping_node.cpp)
 target_link_libraries(mapping_component
   spacemit_mapping::spacemit_mapping

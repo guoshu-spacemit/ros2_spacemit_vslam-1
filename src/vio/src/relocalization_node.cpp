@@ -1,7 +1,7 @@
 // Independent saved-map relocalization.
 //
 // This process owns no tracking. It takes stereo camera frames, asks the VSLAM
-// library for native or CosPlace + ALIKED relocalization against a saved map and
+// library for CosPlace + ALIKED relocalization against a saved map and
 // publishes each verified physical-left camera pose with the stamp of the
 // image it was computed from. navigation_bridge pairs that pose with the VIO
 // pose of the same image and owns map -> odom, the navigation state and the
@@ -48,25 +48,13 @@ using StereoSyncPolicy = message_filters::sync_policies::ExactTime<Frame, Frame>
 namespace
 {
 
-// The SDK resolves empty model paths from the environment and installed assets,
-// even replacing a zero top_k with its own default. A path below a non-directory
-// disables that lookup on Linux without mutating another node's environment.
-constexpr const char* kDisabledPlaceConfig = "/dev/null/cosplace.yaml";
-
-/** Select native descriptors or validate and bind the complete learned model set. */
+/** Require the complete retrieval and geometric matching model set. */
 void ConfigureQueryModels(localization::Options& options, const std::string& config,
     const std::string& model, const std::string& manifest, int top_k)
 {
-    if (config.empty() && model.empty() && manifest.empty())
-    {
-        options.extract_query_features = false;
-        options.place.config = kDisabledPlaceConfig;
-        options.place.top_k = 0;
-        return;
-    }
     if (config.empty() || model.empty() || manifest.empty())
         throw std::invalid_argument("Set cosplace_config_file, cosplace_model_file and "
-                                    "aliked_manifest_file together, or omit all three");
+                                    "aliked_manifest_file together");
     if (top_k < 1 || top_k > 100)
         throw std::invalid_argument("cosplace_top_k must be in [1, 100]");
     for (const auto* file : {&config, &model, &manifest})
@@ -74,8 +62,7 @@ void ConfigureQueryModels(localization::Options& options, const std::string& con
             throw std::invalid_argument("missing relocalization model file: " + *file);
 #if !SPACEMIT_VSLAM_HAS_COSPLACE
     throw std::runtime_error("CosPlace + ALIKED requires a CosPlace-enabled VSLAM SDK "
-                            "and the stereo matching runtime at build time. "
-                            "For a native descriptor map, omit all three model files.");
+                            "and the stereo matching runtime at build time.");
 #else
     options.extract_query_features = true;
     options.mapping.learned_feature_manifest = manifest;
@@ -158,9 +145,9 @@ public:
             pose_topic.empty() || status_topic.empty() || maximum_query_age_ms < 1 ||
             maximum_query_age_ms > 60000 || queue_depth < 1)
             throw std::invalid_argument("invalid relocalization parameters");
-        if (!std::filesystem::is_directory(map_directory_))
+        if (!std::filesystem::is_regular_file(std::filesystem::path(map_directory_) / "map.bin"))
             throw std::invalid_argument(
-                "map_directory must be an existing saved map: " + map_directory_);
+                "CosPlace + ALIKED map.bin missing in " + map_directory_);
         localization::Options options;
         ConfigureQueryModels(
             options, cosplace_config, cosplace_model, aliked_manifest, cosplace_top_k);
@@ -222,11 +209,11 @@ public:
         PublishStatus("WAITING: no query yet");
         RCLCPP_INFO(get_logger(),
             "Relocalization ready: map=%s frame=%s image=%dx%d left=%s right=%s pose=%s "
-            "descriptors=%s cosplace_top_k=%u intervals startup=%.2fs reference=%.2fs "
+            "descriptors=CosPlace+ALIKED cosplace_top_k=%u intervals startup=%.2fs reference=%.2fs "
             "recovery=%.2fs after %.1fs",
             map_directory_.c_str(), map_frame_.c_str(), width_, height_, left_topic.c_str(),
             right_topic.c_str(), pose_topic.c_str(),
-            options.place.enabled() ? "CosPlace+ALIKED" : "native", options.place.top_k,
+            options.place.top_k,
             query_interval, reference_interval, recovery_interval, recovery_after);
     }
 

@@ -2,12 +2,7 @@
  * @file uniform_bspline.cpp
  * @brief Evaluate uniform B-splines and their kinematic limits.
  *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * 2026-12-20: Standardized SDK naming and formatting.
- * 2026-12-21: Corrected the modification date.
- * Added checks for invalid derivative intervals.
  * Includes code from EGO-Planner (GPLv3).
- * Attribution and modification notice added on 2026-12-19.
  */
 #include "bspline_opt/uniform_bspline.h"
 

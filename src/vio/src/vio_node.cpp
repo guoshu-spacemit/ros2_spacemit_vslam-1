@@ -309,6 +309,8 @@ public:
         slam_trajectory_topic_ =
             declare_parameter<std::string>("slam_trajectory_topic", "/slam/trajectory");
         slam_map_save_directory_ = declare_parameter<std::string>("slam_map_save_directory", "");
+        if (declare_parameter<bool>("slam_trajectory_only", false))
+            map_output_ = localization::MapOutput::kTrajectoryOnly;
         slam_map_load_directory_ = declare_parameter<std::string>("slam_map_load_directory", "");
         slam_local_frame_ = declare_parameter<std::string>("slam_local_frame", "slam_world");
         slam_map_frame_ = declare_parameter<std::string>("slam_map_frame", "map");
@@ -362,6 +364,11 @@ public:
                 !slam_record_file.empty() || publish_map_to_odom_tf_) &&
             !slam_enabled_)
             throw std::invalid_argument("SLAM map/recording/TF options require slam_enabled=true");
+#ifdef SPACEMIT_VSLAM_NO_COSPLACE
+        if ((!slam_map_save_directory_.empty() && map_output_ == localization::MapOutput::kSnapshot)
+            || !slam_map_load_directory_.empty())
+            throw std::invalid_argument("Visual maps require a CosPlace-enabled VSLAM SDK");
+#endif
         if (!slam_map_save_directory_.empty() && !slam_map_load_directory_.empty())
             throw std::invalid_argument("Save and load use separate SLAM sessions");
         if (slam_enabled_ &&
@@ -509,6 +516,13 @@ public:
         session_configuration.minimum_depth_m = minimum_observation_depth_m_;
         session_configuration.mapping.enabled = slam_enabled_;
         session_configuration.mapping.asynchronous = !slam_sync_mode;
+        if (map_output_ == localization::MapOutput::kTrajectoryOnly)
+        {
+            const auto manifest = declare_parameter<std::string>("slam_aliked_manifest", "");
+            if (manifest.empty())
+                throw std::invalid_argument("Offline PGO requires an ALIKED manifest");
+            session_configuration.mapping.learned_feature_manifest = manifest;
+        }
         session_configuration.mapping.observation_retention_ms =
             static_cast<std::uint32_t>(retention_ms);
         session_configuration.mapping.pending_update_limit =
@@ -519,7 +533,8 @@ public:
         session_options_ = session_configuration;
         const bool start_enabled = declare_parameter<bool>("start_enabled", true);
         if (start_enabled)
-            session_ = std::make_unique<localization::Session>(loaded.rig, session_configuration);
+            session_ = std::make_unique<localization::Session>(
+                rig_config_, session_options_, map_output_);
 
         if (!record_file.empty())
         {
@@ -850,8 +865,8 @@ private:
                 {
                     if (req->data)
                     {
-                        session_ =
-                            std::make_unique<localization::Session>(rig_config_, session_options_);
+                        session_ = std::make_unique<localization::Session>(
+                            rig_config_, session_options_, map_output_);
                         session_start_ns_ = now().nanoseconds();
                         enabled_.store(true);
                     }
@@ -1311,8 +1326,8 @@ private:
                 ClearTrackingSession();
                 try
                 {
-                    session_ =
-                        std::make_unique<localization::Session>(rig_config_, session_options_);
+                    session_ = std::make_unique<localization::Session>(
+                        rig_config_, session_options_, map_output_);
                     session_start_ns_ = now().nanoseconds();
                     enabled_.store(true);
                     PublishTrackingMode("WAIT");
@@ -1391,38 +1406,51 @@ private:
         {
             if (tracked_frames_ == 0)
                 throw std::runtime_error("Cannot save an empty SLAM session");
-            session_->SaveMap(localization::MapExportRequest{slam_map_save_directory_},
-                [state](localization::SaveOutcome result)
-                {
-                    std::lock_guard<std::mutex> lock(state->mutex);
-                    if (state->canceled || state->done)
-                        return;
-                    state->success = result.status == localization::OperationStatus::kSucceeded;
-                    state->detail = OperationDetail(result.status, result.error);
-                    if (state->success)
-                    {
-                        state->poses = std::move(result.trajectory);
-                        if (state->poses.empty())
-                        {
-                            state->success = false;
-                            state->detail = "Persisted map trajectory snapshot is empty";
-                        }
-                        else
-                            state->detail = "persisted map and trajectory snapshot";
-                    }
-                    state->done = true;
-                    state->ready.notify_one();
-                });
-            std::unique_lock<std::mutex> lock(state->mutex);
-            if (!state->ready.wait_for(lock, std::chrono::duration<double>(slam_save_timeout_sec_),
-                    [&]() { return state->done; }))
+            if (map_output_ == localization::MapOutput::kTrajectoryOnly)
             {
-                state->canceled = true;
-                throw std::runtime_error("Timed out waiting for map export completion");
+                // Finish loop verification and global PGO before exporting any poses.
+                state->poses = session_->FinalizeTrajectory();
+                if (state->poses.empty())
+                    throw std::runtime_error("Final pose graph has no keyframes");
+                if (!std::filesystem::create_directory(slam_map_save_directory_))
+                    throw std::runtime_error("Trajectory destination already exists");
+                state->detail = "optimized keyframe trajectory";
+                state->success = true;
             }
-            if (!state->success)
-                throw std::runtime_error(state->detail);
-            // The SDK creates and publishes the destination during save_map.
+            else
+            {
+                session_->SaveMap(localization::MapExportRequest{slam_map_save_directory_},
+                    [state](localization::SaveOutcome result)
+                    {
+                        std::lock_guard<std::mutex> lock(state->mutex);
+                        if (state->canceled || state->done)
+                            return;
+                        state->success = result.status == localization::OperationStatus::kSucceeded;
+                        state->detail = OperationDetail(result.status, result.error);
+                        if (state->success)
+                        {
+                            state->poses = std::move(result.trajectory);
+                            if (state->poses.empty())
+                            {
+                                state->success = false;
+                                state->detail = "Persisted map trajectory snapshot is empty";
+                            }
+                            else
+                                state->detail = "persisted map and trajectory snapshot";
+                        }
+                        state->done = true;
+                        state->ready.notify_one();
+                    });
+                std::unique_lock<std::mutex> lock(state->mutex);
+                const auto timeout = std::chrono::duration<double>(slam_save_timeout_sec_);
+                if (!state->ready.wait_for(lock, timeout, [&]() { return state->done; }))
+                {
+                    state->canceled = true;
+                    throw std::runtime_error("Timed out waiting for map export completion");
+                }
+                if (!state->success)
+                    throw std::runtime_error(state->detail);
+            }
             owns_directory = true;
             std::ofstream output(
                 std::filesystem::path(slam_map_save_directory_) / "slam_poses.csv");
@@ -1444,7 +1472,9 @@ private:
             output.close();
             if (!output)
                 throw std::runtime_error("Cannot write SLAM pose snapshot");
-            RCLCPP_INFO(get_logger(), "SLAM map saved: %s poses=%zu",
+            RCLCPP_INFO(get_logger(), "%s: %s poses=%zu",
+                map_output_ == localization::MapOutput::kTrajectoryOnly
+                    ? "Optimized trajectory saved" : "SLAM map saved",
                 slam_map_save_directory_.c_str(), state->poses.size());
         }
         catch (const std::exception& error)
@@ -1466,8 +1496,22 @@ private:
                     << ",\"tracked_frames\":" << tracked_frames_ << ",\"complete_pose_history\":"
                     << (state->poses.size() == tracked_frames_ ? "true" : "false")
                     << ",\"world_frame\":" << JsonQuote(slam_map_frame_)
-                    << ",\"detail\":" << JsonQuote(state->detail)
-                    << ",\"pose_snapshot\":\"owned trajectory from completed map export\"}\n";
+                    << ",\"world_epoch\":" << session_->GetStatus().world_epoch
+                    << ",\"mapping_failures\":" << optional_work_failures_.load()
+                    << ",\"gravity_timestamp_ns\":" << gravity_reference_ns_
+                    << ",\"gravity_rig\":[" << std::setprecision(9) << gravity_reference_rig_[0]
+                    << ',' << gravity_reference_rig_[1] << ',' << gravity_reference_rig_[2] << ']';
+            if (!keyframe_stamps_.empty())
+            {
+                output << ",\"keyframe_stamps_ns\":[";
+                for (std::size_t i = 0; i < keyframe_stamps_.size(); ++i)
+                    output << (i ? "," : "") << keyframe_stamps_[i];
+                output << ']';
+            }
+            for (const auto& metric : session_->GetMapStats().metrics)
+                output << ',' << JsonQuote(metric.name) << ':' << metric.value;
+            output << ",\"detail\":" << JsonQuote(state->detail)
+                    << ",\"pose_snapshot\":\"optimized visual_map keyframe poses\"}\n";
             output.close();
             if (!output)
                 RCLCPP_ERROR(get_logger(), "Cannot write SLAM save summary");
@@ -1828,6 +1872,12 @@ private:
                 failure = "pending IMU capacity exceeded";
             if (replay_record_failed_ || (frame_recorder_ && frame_recorder_->Failed()))
                 failure = "Track record enqueue/write failed";
+            // A SLAM replay needs a usable map as well as local tracking. Report
+            // the first failed mapping step before acknowledging another exposure.
+            if (slam_frame_recorder_ &&
+                (slam_frame_recorder_->Failed() || slam_frame_recorder_->Dropped() ||
+                    optional_work_failures_.load()))
+                failure = "SLAM mapping or recording failed";
             if (!failure.empty() || !track_attempted)
             {
                 PublishReplayError(failure.empty() ? "processing returned before Track" : failure);
@@ -1932,7 +1982,12 @@ private:
         bool slam_pose_valid = false;
         try
         {
-            if (slam_enabled_ && estimate.tracking_from_body)
+            // The SDK deliberately skips the mapper for open-loop predictions
+            // and rejected inertial updates. Keep the local pose out of the map.
+            const bool prediction_only = frame_result.visual_only_fallback ||
+                (use_imu_ && frame_result.imu && !frame_result.imu_fusion_active);
+            if (slam_enabled_ && estimate.tracking_from_body &&
+                (!prediction_only || frame_result.map_pose || !frame_result.map_error.empty()))
             {
                 if (!frame_result.map_error.empty())
                     throw std::runtime_error(frame_result.map_error);
@@ -1940,8 +1995,16 @@ private:
                     throw std::runtime_error("Mapping did not return a pose");
                 slam_pose = *frame_result.map_pose;
                 slam_pose_valid = true;
+                if (frame_result.imu_fusion_active && frame_result.gravity &&
+                    !gravity_reference_ns_)
+                {
+                    // Store gravity in the rig frame. The final optimized pose at this
+                    // exposure rotates it into the saved visual map's coordinate system.
+                    gravity_reference_ns_ = timestamp_ns;
+                    gravity_reference_rig_ = *frame_result.gravity;
+                }
                 const double slam_ms = frame_result.map_submit_ms;
-                UpdateMapMetrics(slam_ms);
+                UpdateMapMetrics(slam_ms, timestamp_ns);
                 if (localized_ && external_alignment_)
                     slam_pose =
                         NativePose(map_from_odom_ * LocalizationPose(*estimate.tracking_from_body));
@@ -2571,9 +2634,19 @@ private:
         slam_trajectory_published_ = true;
     }
 
-    void UpdateMapMetrics(double submit_ms)
+    void UpdateMapMetrics(double submit_ms, std::int64_t timestamp_ns)
     {
         const auto diagnostics = session_->GetMapStats();
+        // In synchronous replay only this exposure can have advanced the admission count.
+        // Retain its timestamp even if the bounded graph later culls the keyframe.
+        if (map_output_ == localization::MapOutput::kTrajectoryOnly &&
+            !session_options_.mapping.asynchronous)
+        {
+            for (const auto& metric : diagnostics.metrics)
+                if (metric.name == "mapping.submitted" &&
+                    metric.value > static_cast<double>(keyframe_stamps_.size()))
+                    keyframe_stamps_.push_back(timestamp_ns);
+        }
         for (const auto& event : session_->GetLoopClosures())
             loop_closure_timestamps_.insert(event.timestamp_ns);
         RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 2000,
@@ -2847,6 +2920,7 @@ private:
     double slam_save_timeout_sec_{60};
     std::ofstream localization_audit_;
     std::string slam_map_save_directory_, slam_map_load_directory_;
+    localization::MapOutput map_output_ = localization::MapOutput::kSnapshot;
     std::string slam_local_frame_, slam_map_frame_;
     rclcpp::Publisher<common::msg::FeaturePointArray>::SharedPtr feature_pub_;
     rclcpp::Publisher<common::msg::FeaturePointArray>::SharedPtr pose_input_pub_;
@@ -2947,6 +3021,9 @@ private:
     std::mutex propagation_mutex_;
     ImuPropagator propagator_;
     std::uint64_t tracked_frames_ = 0;
+    std::vector<std::int64_t> keyframe_stamps_;
+    std::int64_t gravity_reference_ns_{0};
+    std::array<float, 3> gravity_reference_rig_{};
     std::uint64_t lost_frames_ = 0;
     std::map<std::string, std::uint64_t> lost_reasons_;
     std::uint64_t imu_samples_ = 0;

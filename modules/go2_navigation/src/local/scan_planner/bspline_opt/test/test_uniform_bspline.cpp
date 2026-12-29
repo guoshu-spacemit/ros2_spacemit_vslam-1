@@ -1,11 +1,6 @@
 /**
  * @file test_uniform_bspline.cpp
  * @brief Check uniform spline interpolation and derivatives.
- *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * 2026-12-20: Standardized SDK naming and formatting.
- * 2026-12-21: Corrected the modification date.
- * Extended coverage of spline derivatives and invalid intervals.
  */
 #include <stdexcept>
 

@@ -2,10 +2,6 @@
  * @file closed_loop_controller.cpp
  * @brief Track SCAN trajectories and publish body velocity commands.
  *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * 2026-12-20: Standardized SDK naming and formatting.
- * 2026-12-21: Inherit the ROS domain for native DDS by default.
- * Added localization checks for velocity commands on 2026-12-01.
  * This controller uses EGO-Planner's UniformBspline implementation (GPLv3).
  */
 #include <algorithm>

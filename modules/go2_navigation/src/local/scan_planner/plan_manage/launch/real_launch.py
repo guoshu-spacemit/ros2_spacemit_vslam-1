@@ -1,7 +1,3 @@
-# SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
-# Adapted launch settings from run.launch.py. Added shared map visualization on 2026-12-09.
-# 2026-12-20: Standardized SDK Python formatting.
-# 2026-12-21: Inherit the ROS domain for native DDS by default.
 """Launch SCAN-Planner and its velocity tracker for a real robot."""
 
 import os

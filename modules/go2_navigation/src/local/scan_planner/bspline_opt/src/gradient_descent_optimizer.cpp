@@ -2,12 +2,7 @@
  * @file gradient_descent_optimizer.cpp
  * @brief Refine the local B-spline using gradient descent.
  *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * 2026-12-20: Standardized SDK naming and formatting.
- * 2026-12-21: Corrected the modification date.
- * Reformatted the optimizer and added file documentation.
  * Includes code from EGO-Planner (GPLv3).
- * Attribution and modification notice added on 2026-12-19.
  */
 #include <bspline_opt/gradient_descent_optimizer.h>
 

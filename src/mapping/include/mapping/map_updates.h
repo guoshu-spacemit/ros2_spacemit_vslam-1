@@ -8,6 +8,7 @@
 #include <spacemit_mapping.h>
 #include <array>
 #include <functional>
+#include <string>
 #include <vector>
 
 namespace mapping_ros
@@ -15,6 +16,14 @@ namespace mapping_ros
 namespace mapping = spacemit_mapping::sdk;
 using RgbPixel = std::array<std::uint8_t, 3>;
 static_assert(sizeof(RgbPixel) == 3);
+
+// Throw if path cannot name a fresh file in an existing directory.
+void ValidateSurfaceOutput(const std::string& path);
+
+// Save the zero-crossing vertices meeting the TSDF weight threshold to a new XYZ PCD.
+// Stop integration first. Throws on an empty map, invalid coordinates or an I/O error.
+std::size_t SaveSurfacePcd(const std::string& path, const mapping::Map& map,
+    float minimum_weight);
 
 struct ChunkKeyHash
 {

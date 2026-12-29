@@ -1,8 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# 2026-11-30: Cover the soft traversal cost model.
-# 2026-12-01: Check graded costs below the legacy step cost floor.
-# 2026-12-20: SpacemiT aligned this module with SDK Python conventions.
-# 2026-12-21: SpacemiT corrected the modification date.
 """Validate passability, soft obstacle costs, and route preference in binary PCT."""
 
 import hashlib

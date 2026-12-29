@@ -1,5 +1,3 @@
-# SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
-# Updated installation rules for the navigation module.
 cmake_minimum_required(VERSION 3.8)
 project(plan_env)
 

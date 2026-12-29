@@ -1,4 +1,3 @@
-# SpacemiT added the embedded metadata test and camera license installation.
 cmake_minimum_required(VERSION 3.22)
 project(spacemit_camera LANGUAGES CXX)
 

@@ -13,7 +13,7 @@
 
 学习特征地图依赖支持 `DeformConv` 的 ALIKED 推理运行库。
 使用此类地图前，请先确认能取得[配套运行库](src/navigation_bridge/README.md#配置-cosplace-和-aliked)。
-原生描述子地图、桌面建图和局部导航无需该运行库。
+仅运行位姿跟踪、实时稠密建图或局部导航时无需 ALIKED 运行库。
 
 ## 1. 准备板端环境
 
@@ -116,7 +116,7 @@ ros2 launch bringup navigation_launch.py --show-args
 [模型下载脚本](tools/download_navigation_models.sh)，按使用场景选择一条命令。
 
 ```bash
-# 桌面建图、局部导航或原生描述子地图导航，只下载 LAS2
+# 仅实时稠密建图或局部导航时，只下载 LAS2
 bash tools/download_navigation_models.sh --las2-only
 
 # CosPlace + ALIKED 地图重定位和导航，下载全部三个模型
@@ -133,7 +133,7 @@ LAS2 直接放在该目录下，CosPlace 和 ALIKED 分别放在各自的子目�
 | [ALIKED](https://archive.spacemit.com/spacemit-ai/model_zoo/vision/aliked/aliked-np_fp16.func.onnx) | `aliked/aliked-np_fp16.func.onnx` | 500 点局部特征 |
 
 使用学习特征地图时，还需在板端[生成 CosPlace 配置和 ALIKED 清单](src/navigation_bridge/README.md#配置-cosplace-和-aliked)。
-本项目的实时建图和导航共用同一份 LAS2。重定位只用 ALIKED 提取特征，无需额外的深度模型。
+重定位使用 CosPlace 检索和 ALIKED 匹配。建库时优先使用双目 LK，未匹配的点由 LAS2 补充视差。
 模型放在其他位置时，启动桌面应用前将 `LAS2_MODEL_PATH` 设为模型文件的绝对路径。
 
 ## 4. 启动并检查画面
@@ -239,6 +239,7 @@ ros2 run bringup run_vio_replay.sh "$HOME/recording" "$HOME/replay"
 
 ## 保存视觉定位地图
 
+先按[重定位配置](src/navigation_bridge/README.md#配置-cosplace-和-aliked)准备模型。
 以下命令启用全局 SLAM。保存路径的父目录必须存在，目标目录必须尚未创建。
 完成一段有效跟踪后按 `Ctrl+C`，等待保存结束。检查目录中的 `slam_save_summary.json`
 和 `slam_poses.csv`。视觉地图用于重定位，桌面显示的 TSDF/ESDF 属于独立的深度建图流程。
@@ -249,10 +250,14 @@ ros2 run bringup run_mapping_desktop.sh \
 ```
 
 在独立进程中查询已有地图，可保留桌面应用或后端运行，在第二个终端执行以下命令。
-示例使用原生描述子地图和默认标定。换相机时，参数须与当前采集和建图时的标定、尺寸匹配。
+示例使用 CosPlace + ALIKED 地图和默认标定。换相机时，参数须与当前采集和建图时的标定、尺寸匹配。
 
 ```bash
+models="$HOME/.cache/models/vision"
 ros2 run vio relocalization_node --ros-args \
+    -p cosplace_config_file:="$models/cosplace/cosplace.yaml" \
+    -p cosplace_model_file:="$models/cosplace/cosplace_resnet50_512.q.onnx" \
+    -p aliked_manifest_file:="$models/aliked/aliked_manifest.json" \
     -p map_directory:="$HOME/room_map" \
     -p calibration_file:="$(ros2 pkg prefix --share camera_io)/config/0.yaml" \
     -p image_width:=640 -p image_height:=400
@@ -281,8 +286,8 @@ mm --with-deps -j2 -DRTSP_PREVIEW_WEBRTC_GATEWAY_BINARY="$gateway"
 
 | 功能 | 公开头文件 | CMake 目标 |
 | --- | --- | --- |
-| 双目 VO/VIO、全局 SLAM 和地图读写 | [spacemit_vslam.h](src/vio/include/spacemit_vslam.h) | `spacemit_vslam::spacemit_vslam` |
-| 独立的 CosPlace 重定位进程 | [spacemit_vslam.h](src/vio/include/spacemit_vslam.h) | `spacemit_vslam::place` |
+| 双目 VO/VIO、回环和轨迹优化 | [spacemit_vslam.h](src/vio/include/spacemit_vslam.h) | `spacemit_vslam::spacemit_vslam` |
+| 视觉地图读写和 CosPlace + ALIKED 重定位 | [spacemit_vslam.h](src/vio/include/spacemit_vslam.h) | `spacemit_vslam::place` |
 | 建图和渲染 | [spacemit_mapping.h](src/mapping/include/spacemit_mapping.h) | `spacemit_mapping::spacemit_mapping` |
 
 两种定位库导出相同的 C++ 接口，每个进程只链接其中一种。K3 默认使用 SDK 提供的

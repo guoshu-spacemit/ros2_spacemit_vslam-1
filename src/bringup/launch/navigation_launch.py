@@ -1,5 +1,6 @@
 """Run stereo VIO, LAS2 and SCAN with live or recorded input."""
 
+import json
 import math
 import os
 from pathlib import Path
@@ -35,10 +36,30 @@ def _require_package(name, *resources):
             raise RuntimeError(f"Missing navigation resource: {share / resource}")
     return share
 
+def localization_models(value):
+    """Resolve the same pair of retrieval and matching models for export and navigation."""
+    root = Path(value("model_path")).expanduser().resolve().parent
+    files = {
+        "cosplace_config_file": root / "cosplace/cosplace.yaml",
+        "cosplace_model_file": root / "cosplace/cosplace_resnet50_512.q.onnx",
+        "aliked_manifest_file": root / "aliked/aliked_manifest.json",
+    }
+    for name, default in files.items():
+        path = Path(value(name) or default).expanduser()
+        if not path.is_file():
+            raise ValueError(f"{name} must be an existing file: {path}")
+        files[name] = str(path.resolve())
+    return files
+
+
 def _setup(context):
     """Validate all selected profile resources before launching either planner."""
+    site_paths = {}
+
     def value(name):
-        """Resolve a launch argument as text in this launch context."""
+        """Resolve paths from a single site or the individual legacy arguments."""
+        if name in site_paths:
+            return str(site_paths[name])
         return LaunchConfiguration(name).perform(context)
 
     def require_path(name, *, directory=False):
@@ -52,7 +73,25 @@ def _setup(context):
         return str(path.resolve())
 
     replay = value("source") == "replay"
-    saved_map = value("profile") == "saved_map"
+    if replay and value("input_file"):
+        raise ValueError("Select either a recording session or a stereo MP4")
+    if value("site_directory"):
+        site = Path(require_path("site_directory", directory=True))
+        site_paths.update({
+            "visual_map_directory": site / "visual",
+            "tomogram_file": site / "planning" / "nav_map.npz",
+            "map_from_visual_map_file": site / "map_from_visual_map.json",
+        })
+        if not value("pct_config_file") and (site / "planning" / "pct.yaml").is_file():
+            site_paths["pct_config_file"] = site / "planning" / "pct.yaml"
+        if not replay:
+            imu = site / "imu_calibration.yaml"
+            site_paths.update({
+                "camera_config_file": site / "camera.json",
+                "calibration_file": site / "calibration.yaml",
+                "imu_calibration_file": imu if imu.is_file() else site / "calibration.yaml",
+            })
+    saved_map = bool(site_paths) or value("profile") == "saved_map"
     go2_affinity = not replay and value("go2_cpu_affinity") == "true"
     navigation_prefix = "taskset -c 5" if go2_affinity else None
     screen = value("enable_screen")
@@ -111,6 +150,24 @@ def _setup(context):
             "las2_preview_visualization": value("las2_preview_visualization"),
             "las2_preview_disparity_max": value("las2_preview_disparity_max"),
         })
+        if site_paths:
+            # The saved camera snapshot is the geometry used by both mapping passes.
+            camera = json.loads(Path(sensing["camera_config_file"]).read_text(encoding="utf-8"))
+            streams = camera["streams"]
+            output = streams["left"]["output"]
+            sensing.update({
+                "left_topic": streams["left"]["topic"],
+                "right_topic": streams["right"]["topic"],
+                "camera_full_topic": streams["full"]["topic"],
+                "imu_topic": camera["imu"]["raw"]["ros_topic"],
+                "image_width": str(output["width"]),
+                "image_height": str(output["height"]),
+            })
+        if value("input_file"):
+            sensing.update({
+                "input_file": require_path("input_file"),
+                "file_packet_reader": "libavformat",
+            })
         sensing_launch = "vio_las2_mapping_launch.py"
 
     bridge_args = {
@@ -169,11 +226,11 @@ def _setup(context):
         # and the bridge turns them into map -> odom and the navigation state.
         visual_map_frame = "visual_map"
         relocalization = {
-            "left_topic": prefix + "/camera/left/frame_desc",
-            "right_topic": prefix + "/camera/right/frame_desc",
+            "left_topic": sensing.get("left_topic", prefix + "/camera/left/frame_desc"),
+            "right_topic": sensing.get("right_topic", prefix + "/camera/right/frame_desc"),
             "calibration_file": calibration,
-            "image_width": int(value("image_width")),
-            "image_height": int(value("image_height")),
+            "image_width": int(sensing.get("image_width", value("image_width"))),
+            "image_height": int(sensing.get("image_height", value("image_height"))),
             "map_directory": require_path("visual_map_directory", directory=True),
             "map_frame": visual_map_frame,
             "pose_topic": map_pose_topic,
@@ -184,11 +241,9 @@ def _setup(context):
             "reference_recovery_after_sec": float(value("reference_recovery_after_sec")),
             "reference_recovery_interval_sec": float(value("reference_recovery_interval_sec")),
         }
-        # Native descriptor maps do not use model files. Model-based maps need
-        # both stages, so a partial configuration must never select native mode.
-        model_args = ("cosplace_config_file", "cosplace_model_file", "aliked_manifest_file")
-        if any(value(name) for name in model_args):
-            relocalization.update({name: require_path(name) for name in model_args})
+        relocalization.update(localization_models(value))
+        if site_paths and not (Path(relocalization["map_directory"]) / "map.bin").is_file():
+            raise ValueError("Missing CosPlace + ALIKED map in the selected site")
         bridge_args.update({
             "enable_map_alignment": "true",
             "map_frame": map_frame,
@@ -274,7 +329,20 @@ def generate_launch_description():
                 choices=["config", "left", "right"],
                 description="Live cam0 side in the packed frame or JSON order",
             ),
-            DeclareLaunchArgument("model_path", description="LAS2 stereo depth model"),
+            DeclareLaunchArgument(
+                "site_directory", default_value="",
+                description="Load a complete saved site including calibration and planning map",
+            ),
+            DeclareLaunchArgument(
+                "input_file", default_value="",
+                description="Use an original stereo MJPEG MP4 in place of the live camera",
+            ),
+            DeclareLaunchArgument(
+                "model_path", default_value=os.environ.get(
+                    "LAS2_MODEL_PATH", str(
+                        Path.home() / ".cache/models/vision/LAS2_M_288x384.fp16.onnx")),
+                description="LAS2 stereo depth model",
+            ),
             DeclareLaunchArgument(
                 "camera_config_file",
                 default_value=PathJoinSubstitution(
@@ -349,8 +417,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "cosplace_config_file",
                 default_value="",
-                description="Provide all CosPlace/ALIKED files or leave all three "
-                "empty to use the saved map's native descriptors",
+                description="CosPlace and ALIKED default to the LAS2 model directory.",
             ),
             DeclareLaunchArgument("cosplace_model_file", default_value=""),
             DeclareLaunchArgument("cosplace_top_k", default_value="5"),

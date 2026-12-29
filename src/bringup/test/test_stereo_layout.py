@@ -118,6 +118,7 @@ def test_shutdown_timeouts_survive_launch_scope(prepare_launch, saving):
     nodes, context, _ = prepare_launch(
         "vio_las2_mapping", enable_las2="false", slam_enabled="true",
         slam_map_save_directory="new_map" if saving else "",
+        cosplace_config_file=__file__, cosplace_model_file=__file__, aliked_manifest_file=__file__,
         localization_shutdown_timeout_sec="120.0", sigterm_timeout="8.0", sigkill_timeout="6.0",
     )
     context.launch_configurations.clear()

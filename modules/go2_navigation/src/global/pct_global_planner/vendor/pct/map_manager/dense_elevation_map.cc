@@ -4,10 +4,6 @@
  */
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Derived from PCT by Bowen Yang and Jie Cheng. See vendor/pct/NOTICE and NOTICE.
-// 2026-11-23: Imported the elevation map into the Go2 planner.
-// 2026-12-19: Document local formatting and file header changes. Map logic is unchanged.
-// 2026-12-20: Reformatted the elevation map implementation.
-// 2026-12-21: SpacemiT updated the modification record.
 #include "map_manager/dense_elevation_map.h"
 
 #include <cmath>

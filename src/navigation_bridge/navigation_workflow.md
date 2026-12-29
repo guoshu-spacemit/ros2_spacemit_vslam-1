@@ -95,7 +95,7 @@ mkdir -p "$root/config" "$site/planning"
 ```
 
 首次运行前从 SpacemiT 模型库单独下载模型。以下命令下载并校验三个 ONNX 文件。
-只使用原生描述子或局部导航时可加 `--las2-only`。下载地址和文件名见[模型清单](../../README.md#3-准备-las2-深度模型)。
+只运行实时稠密建图或局部导航时可加 `--las2-only`。下载地址和文件名见[模型清单](../../README.md#3-准备-las2-深度模型)。
 
 ```bash
 (cd "$sdk/middleware/ros2/slam/spacemit-vslam" && bash tools/download_navigation_models.sh)
@@ -137,8 +137,52 @@ test -s "$LAS2_MODEL_PATH"
 
 ## 2. 采集并保存视觉地图
 
+### 在 K3 上用一段录像生成整套导航地图
+
+完成第 1 节的环境和标定配置后，先按[模型配置说明](README.md#配置-cosplace-和-aliked)准备好模型。
+输入为带硬件时间戳和内嵌 IMU 的原始双目 MJPEG MP4。
+选一个新场地目录，已有地图不会被覆盖。建图和导航都使用这个目录。
+
+```bash
+video="$HOME/recordings/part_000000.mp4"
+site="$root/maps/room_video"
+ros2 run bringup run_offline_pgo_mapping.sh "$video" "$site" "${camera_args[@]}"
+```
+
+启动脚本调用 `bringup/offline_pgo_mapping_launch.py`。
+
+1. 按标定时差选出 IMU 覆盖的曝光。VSLAM 完成回环和位姿优化后，输出重力对齐的 `trajectory.csv`。
+2. 在关键帧之间按需补帧，间隔最多 24 帧。原始左图送 CosPlace，校正后的左图送 ALIKED。
+   双目 LK 匹配成功的点直接三角化，剩余点用 LAS2 补视差，通过一致性检查后写入 `visual/map.bin`。
+3. 按同一条轨迹逐帧融合 LAS2 深度。默认保留 4 米半径内有邻域支持的点，
+   从 TSDF 零交叉面提取 `planning/map.pcd`。
+4. 用起点附近的点云估计地面高度，第一层切面位于估计地面上方 0.18 米。
+   `ground_height` 默认是 `auto`，手动值指定 PCT 分层基准，第一层切面比基准高一个层间距。
+
+规划器成功加载 `planning/nav_map.npz` 和 `planning/pct.yaml` 后，流程写入
+`map_from_visual_map.json`，并输出 `Navigation site ready`。
+用 `trajectory_site` 指定同一录像的已完成场地可复用轨迹和标定，跳过 VSLAM，
+在新目录重建视觉地图、点云和 PCT。原场地保持不变。
+
+在同一环境中用录像复核重定位时保持底盘断开，不发送目标。等待 `LOCALIZED`，
+核对 `/navigation/map_odom` 和 `/pct/status`。
+
+```bash
+ros2 launch bringup navigation_launch.py site_directory:="$site" input_file:="$video"
+```
+
+使用实机相机时省略 `input_file`，按第 5 节核对实测安装外参、机身高度和话题。
+相机和 IMU 标定、视觉地图、规划图及坐标变换自动从场地目录读取。
+
+```bash
+ros2 launch bringup navigation_launch.py site_directory:="$site" \
+    bridge_config:="$root/config/stereo_navigation.yaml" body_height:=0.4
+```
+
+### 单独采集视觉地图
+
 同一时间只运行一套相机采集。使用新的场地目录，**不要预先创建 `visual/`**。
-下例适用于原生描述子建图，使用桌面时可去掉 `--backend-only` 查看画面。
+下例使用同一套 CosPlace + ALIKED 模型，使用桌面时可去掉 `--backend-only` 查看画面。
 
 ```bash
 ros2 run bringup run_mapping_desktop.sh --backend-only \
@@ -157,14 +201,11 @@ head -n 3 "$site/visual/slam_poses.csv"
 ```
 
 确认 `success` 为 `true`、`pose_count` 大于零。轨迹 CSV 记录纳秒时间戳、平移和四元数，
-单独复制 CSV 无法重定位。当前 SDK 原生描述子通常保存为 `map.yaml`，
-学习特征建图通常保存为 `map.bin`。两者并存时优先读 `map.bin`。
-历史地图应按实际描述子类型选择模型，不能只看扩展名。
+重定位使用 `visual/map.bin`，单独复制 CSV 无法重定位。
 
 ### 学习特征建图
 
-桌面入口默认保存原生描述子地图。使用 CosPlace + ALIKED 时，可导入配套地图，
-也可在 C++ 建图程序中链接 `spacemit_vslam::place`，启用 `options.mapping.enabled`，
+可以直接使用桌面入口保存的地图，也可在 C++ 建图程序中链接 `spacemit_vslam::place`，启用 `options.mapping.enabled`，
 设置 `options.mapping.learned_feature_manifest`、`options.place.config`、
 `options.place.model` 和 `options.place.top_k`。输入与标定匹配的图像和惯性数据，
 调用 `Session::SaveMap()` 并等待成功回调。建图和查询需使用配套的 CosPlace 和 ALIKED。
@@ -206,7 +247,7 @@ cmake --build "$build_dir" --target test_xyz_pcd --parallel 2
 ctest --test-dir "$build_dir" --output-on-failure -R '^map_io\.xyz_pcd$'
 ```
 
-当前 ROS 2 建图入口不会自动保存全场已配准 PCD。启用 `publish_debug_pointcloud:=true`
+第 2 节的离线流程已生成完整的 TSDF 表面点云。实时预览时启用 `publish_debug_pointcloud:=true`
 可观察 `/esdf/colored_pointcloud`，该话题是有点数上限的表面采样，
 需要额外检查覆盖范围和坐标对齐。视觉地图中的稀疏特征和轨迹也不足以描述可通行地面。
 
@@ -257,14 +298,8 @@ alignment_args=(visual_map_is_planning_map:=true)
 alignment_args=(map_from_visual_map_file:="$site/map_from_visual_map.json")
 ```
 
-**描述子模型**。原生描述子地图使用空数组。
-
-```bash
-feature_args=()
-```
-
-CosPlace + ALIKED 地图需先按[重定位模型说明](README.md#配置-cosplace-和-aliked)
-生成配置和清单，再用下列选项替换空数组。清单须指向当前可用的辅助程序。
+**描述子模型**需与建库保持一致。按[重定位模型说明](README.md#配置-cosplace-和-aliked)
+生成配置和清单。清单须指向当前可用的辅助程序。
 使用 ALIKED 500 点地图时，不能直接换用输出 512 点的模型。
 
 ```bash

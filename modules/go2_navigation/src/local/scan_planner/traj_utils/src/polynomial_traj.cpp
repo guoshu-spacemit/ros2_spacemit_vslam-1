@@ -2,12 +2,7 @@
  * @file polynomial_traj.cpp
  * @brief Construct and evaluate polynomial reference trajectories.
  *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * 2026-12-20: Standardized SDK naming and formatting.
- * 2026-12-21: Corrected the modification date.
- * Reformatted the trajectory code and added file documentation.
  * Includes code from EGO-Planner (GPLv3).
- * Attribution and modification notice added on 2026-12-19.
  */
 #include <iostream>
 #include <traj_utils/polynomial_traj.h>

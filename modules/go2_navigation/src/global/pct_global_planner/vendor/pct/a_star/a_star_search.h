@@ -4,13 +4,6 @@
  */
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Derived from PCT by Bowen Yang and Jie Cheng. See vendor/pct/NOTICE and NOTICE.
-// Local changes to PCT A*:
-// 2026-10-20: Reset failed requests, widen height hashes and add optional surface adjacency.
-// 2026-11-30: Add reachable surface goal selection.
-// 2026-12-01: Make the legacy minimum step cost optional for graded obstacle costs.
-// 2026-12-19: Document SDK formatting and the include guard in place of #pragma once.
-// 2026-12-20: Made the A* constructor explicit and updated the include guard.
-// 2026-12-21: SpacemiT updated the modification record.
 #ifndef A_STAR_SEARCH_H
 #define A_STAR_SEARCH_H
 

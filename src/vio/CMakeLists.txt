@@ -34,12 +34,17 @@ find_package(spacemit_vslam CONFIG REQUIRED COMPONENTS functional status map_io
     PATHS "${SPACEMIT_SDK_PREFIX}" NO_DEFAULT_PATH)
 spacemit_check_sdk_headers("${spacemit_vslam_INCLUDE_DIR}" spacemit_vslam.h)
 
+set(vio_sdk spacemit_vslam::spacemit_vslam)
+if(spacemit_vslam_cosplace_FOUND AND TARGET spacemit_vslam::place)
+    set(vio_sdk spacemit_vslam::place)
+endif()
+
 add_library(vio_component SHARED
   src/frame_recorder.cpp
   src/imu_propagator.cpp
   src/vio_node.cpp)
 target_link_libraries(vio_component
-  spacemit_vslam::spacemit_vslam
+  ${vio_sdk}
   "${MPP_LIBRARY}"
   yaml-cpp
   Eigen3::Eigen spacemit_camera::clock)
@@ -60,15 +65,20 @@ install(TARGETS vio_component
 # Independent saved-map relocalization. It shares the calibration and DMA
 # import code with the tracker but runs as its own process.
 add_executable(relocalization_node src/relocalization_node.cpp)
-set(relocalization_sdk spacemit_vslam::spacemit_vslam)
 if(spacemit_vslam_cosplace_FOUND AND TARGET spacemit_vslam::place)
-  set(relocalization_sdk spacemit_vslam::place)
+  find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs videoio)
+  add_executable(build_localization_map src/build_localization_map.cpp)
+  target_include_directories(build_localization_map PRIVATE include ${OpenCV_INCLUDE_DIRS})
+  target_link_libraries(build_localization_map PRIVATE spacemit_vslam::place
+    yaml-cpp Eigen3::Eigen spacemit_camera::clock ${OpenCV_LIBS})
+  install(TARGETS build_localization_map DESTINATION lib/${PROJECT_NAME})
   target_compile_definitions(relocalization_node PRIVATE SPACEMIT_VSLAM_HAS_COSPLACE=1)
 else()
   target_compile_definitions(relocalization_node PRIVATE SPACEMIT_VSLAM_HAS_COSPLACE=0)
+  target_compile_definitions(vio_component PRIVATE SPACEMIT_VSLAM_NO_COSPLACE=1)
 endif()
 target_link_libraries(relocalization_node
-  ${relocalization_sdk}
+  ${vio_sdk}
   "${MPP_LIBRARY}"
   yaml-cpp
   Eigen3::Eigen spacemit_camera::clock)

@@ -3,7 +3,6 @@
  * @brief Coordinate saved-map navigation using the existing PCT TomogramPlanner.
  */
 // SPDX-License-Identifier: GPL-2.0-or-later
-// 2026-12-21: SpacemiT restored UAV goal arbitration and progress reporting in C++.
 #include <pybind11/embed.h>
 #include <pybind11/stl.h>
 

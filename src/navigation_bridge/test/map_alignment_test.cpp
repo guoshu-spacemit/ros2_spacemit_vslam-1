@@ -185,7 +185,6 @@ int main()
     bounded.GetStatus("LOCALIZED_BUT_INVALID");
     assert(!bounded.GlobalPose(1'230'000'000, map_from_left, now + 502ms));
 
-    // External ORB results can resolve a historical exposure without native status.
     MapAlignment external(3U, 500ms, 5s, MapAlignment::Source::kExternal);
     assert(external.LocalPose(1'000'000'000, odom_from_left, now));
     assert(external.LocalPose(4'500'000'000, odom_from_left, now + 3500ms));

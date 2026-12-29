@@ -1,6 +1,3 @@
-# SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
-# 2026-12-20: Standardized SDK Python formatting.
-# Updated the waypoint file path and startup checks.
 """Verify that the flat ROS 2 waypoint array is accepted at startup."""
 
 import os

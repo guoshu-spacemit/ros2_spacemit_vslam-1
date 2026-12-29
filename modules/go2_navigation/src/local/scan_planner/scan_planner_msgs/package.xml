@@ -1,5 +1,4 @@
 <?xml version="1.0"?>
-<!-- SpacemiT changed the SCAN ROS 2 package maintainer on 2026-12-21. -->
 <package format="3">
   <name>scan_planner_msgs</name>
   <version>0.1.0</version>

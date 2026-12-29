@@ -2,12 +2,8 @@
  * @file raycast.cpp
  * @brief Traverse grid cells along sensor rays for occupancy updates.
  *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * 2026-12-20: Standardized SDK naming and formatting.
- * 2026-12-21: Added attribution for the ray traversal code and comments from Cubes.
  * Portions Copyright © 2011-2012 Kevin Reid (MIT). See LICENSES/cubes_mit.txt
  * in modules/go2_navigation for the full notice.
- * Switched ray traversal to the shared voxel step on 2026-12-03.
  * Includes code from EGO-Planner (GPLv3).
  */
 #include <Eigen/Eigen>

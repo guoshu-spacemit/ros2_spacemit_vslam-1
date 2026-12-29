@@ -428,6 +428,7 @@ public:
         pointcloud_max_points_ = declare_parameter<int>("pointcloud_max_points", 30000);
         pointcloud_min_weight_ = declare_parameter<double>("pointcloud_min_weight", 1.0);
         pointcloud_surface_band_m_ = declare_parameter<double>("pointcloud_surface_band_m", -1.0);
+        surface_pcd_file_ = declare_parameter<std::string>("surface_pcd_file", "");
         publish_debug_pointcloud_ = declare_parameter<bool>("publish_debug_pointcloud", false);
         mapping_enabled_ = declare_parameter<bool>("mapping_enabled", true);
         enable_gles_drm_ = declare_parameter<bool>("enable_gles_drm", true);
@@ -577,6 +578,12 @@ public:
         {
             throw std::runtime_error("invalid TSDF invalid-depth decay factor");
         }
+        if (!surface_pcd_file_.empty())
+        {
+            if (!mapping_enabled_)
+                throw std::invalid_argument("surface_pcd_file requires mapping_enabled=true");
+            ValidateSurfaceOutput(surface_pcd_file_);
+        }
         if (recorder_config_.enabled && !enable_gles_drm_)
         {
             throw std::runtime_error("record_enabled requires enable_gles_drm=true");
@@ -626,7 +633,21 @@ public:
             esdf_params_.maximum_distance_m = static_cast<float>(max_esdf_distance_);
         }
 
-        pose_sub_ = create_subscription<PoseMessage>(pose_topic_, rclcpp::SensorDataQoS(),
+        const auto ack_topic = declare_parameter<std::string>("offline_ack_topic", "");
+        const auto ready_topic = declare_parameter<std::string>("offline_ready_topic", "");
+        if (!ack_topic.empty() || !ready_topic.empty())
+        {
+            if (ack_topic.empty() || ready_topic.empty() || !mapping_enabled_ ||
+                gravity_align_map_ || surface_pcd_file_.empty())
+                throw std::invalid_argument(
+                    "offline fusion requires both topics, aligned poses and surface_pcd_file");
+            offline_ack_ = create_publisher<std_msgs::msg::String>(
+                ack_topic, rclcpp::QoS(256).reliable().transient_local());
+            offline_ready_ = create_publisher<std_msgs::msg::String>(
+                ready_topic, rclcpp::QoS(1).reliable().transient_local());
+        }
+        const auto input_qos = offline_ack_ ? rclcpp::QoS(64).reliable() : rclcpp::SensorDataQoS();
+        pose_sub_ = create_subscription<PoseMessage>(pose_topic_, input_qos,
             std::bind(&RobotMappingNode::PoseCallback, this, std::placeholders::_1));
         if (declare_parameter<bool>("performance_overlay", true))
         {
@@ -647,7 +668,7 @@ public:
         }
         if (mapping_enabled_)
         {
-            depth_sub_ = create_subscription<DepthMessage>(depth_topic_, rclcpp::SensorDataQoS(),
+            depth_sub_ = create_subscription<DepthMessage>(depth_topic_, input_qos,
                 std::bind(&RobotMappingNode::DepthCallback, this, std::placeholders::_1));
             gravity_sub_ = create_subscription<GravityMessage>(gravity_topic_,
                 rclcpp::SensorDataQoS().keep_last(8),
@@ -696,6 +717,12 @@ public:
             mapping_thread_ = std::thread(&RobotMappingNode::MappingLoop, this);
         }
         StartMouseInput();
+        if (offline_ready_)
+        {
+            std_msgs::msg::String message;
+            message.data = "ready";
+            offline_ready_->publish(message);
+        }
         const char* fusion_backend = "auto";
 #ifdef SPACEMIT_MAPPING_HAS_RVV_FUSION_CAPABILITY
         const auto rvv = static_cast<std::uint64_t>(mapping::Capability::kRvvFusion);
@@ -730,6 +757,20 @@ public:
         if (mapping_thread_.joinable())
         {
             mapping_thread_.join();
+        }
+        if (tsdf_ && !surface_pcd_file_.empty())
+        {
+            try
+            {
+                const auto count = SaveSurfacePcd(
+                    surface_pcd_file_, *tsdf_, static_cast<float>(pointcloud_min_weight_));
+                RCLCPP_INFO(get_logger(), "TSDF surface saved: %s points=%zu",
+                    surface_pcd_file_.c_str(), count);
+            }
+            catch (const std::exception& error)
+            {
+                RCLCPP_ERROR(get_logger(), "TSDF surface save failed: %s", error.what());
+            }
         }
         if (pair_queue_)
         {
@@ -1564,6 +1605,18 @@ private:
             close(owned_fd);
     }
 
+    // Send a receipt only after TSDF integration and release of both DMA imports.
+    // An error stops both the replay source and the LAS2 export queue.
+    void ReportFusion(const std::string& result)
+    {
+        if (offline_ack_)
+        {
+            std_msgs::msg::String receipt;
+            receipt.data = result;
+            offline_ack_->publish(receipt);
+        }
+    }
+
     void DepthCallback(const DepthMessage::ConstSharedPtr& message)
     {
         if (!message || message->encoding != kDepthEncodingFloat32Meters || message->token == 0 ||
@@ -1575,6 +1628,7 @@ private:
         {
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                 "dropping depth frame without aligned RGB DMA descriptor");
+            ReportFusion("error:invalid depth or RGB descriptor");
             return;
         }
         try
@@ -1588,6 +1642,7 @@ private:
         {
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                 "failed to retain depth/RGB DMA-BUF: %s", error.what());
+            ReportFusion(std::string("error:") + error.what());
         }
     }
 
@@ -1599,7 +1654,8 @@ private:
         if (!pair_queue_)
         {
             pair_queue_ = std::make_unique<PairQueue>(static_cast<std::size_t>(pair_buffer_depth_),
-                static_cast<std::size_t>(queue_depth_), static_cast<std::size_t>(queue_depth_));
+                static_cast<std::size_t>(queue_depth_), static_cast<std::size_t>(queue_depth_),
+                bool(offline_ack_));
         }
         return *pair_queue_;
     }
@@ -1629,11 +1685,15 @@ private:
             try
             {
                 IntegratePair(pair);
+                if (offline_ack_)
+                    ReportFusion(std::to_string(pair.depth->frame_index) + "," +
+                        std::to_string(StampNs(pair.depth->header.stamp)));
             }
             catch (const std::exception& error)
             {
                 RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                     "TSDF/ESDF integration failed: %s", error.what());
+                ReportFusion(std::string("error:") + error.what());
             }
         }
     }
@@ -1658,6 +1718,58 @@ private:
         }
     }
 
+    // LAS2 stores axial Z. Bound each ray by its Euclidean range and require support
+    // from the unmodified raster so the decision cannot depend on traversal order.
+    void FilterOfflineDepth(const mapping::Camera& camera)
+    {
+        constexpr float kMinimumDepthM = 0.24F;
+        constexpr float kSupportBaseM = 0.06F;
+        constexpr float kSupportRelative = 0.03F;
+        const auto width = camera.width;
+        if (maximum_depth_z_.empty())
+        {
+            offline_camera_ = camera;
+            maximum_depth_z_.resize(depth_scratch_.size());
+            for (std::uint32_t row = 0; row < camera.height; ++row)
+            {
+                const float y = (row - camera.cy) / camera.fy;
+                for (std::uint32_t col = 0; col < width; ++col)
+                {
+                    const float x = (col - camera.cx) / camera.fx;
+                    const float ray_length = std::sqrt(1 + x * x + y * y);
+                    maximum_depth_z_[row * width + col] =
+                        static_cast<float>(max_integration_distance_) / ray_length;
+                }
+            }
+        }
+        else if (width != offline_camera_.width || camera.height != offline_camera_.height ||
+            camera.fx != offline_camera_.fx || camera.fy != offline_camera_.fy ||
+            camera.cx != offline_camera_.cx || camera.cy != offline_camera_.cy)
+        {
+            throw std::runtime_error("Depth calibration changed during offline replay");
+        }
+
+        filtered_depth_.assign(depth_scratch_.size(), 0.0F);
+        for (std::uint32_t row = 1; row + 1 < camera.height; ++row)
+        {
+            for (std::uint32_t col = 1; col + 1 < width; ++col)
+            {
+                const std::size_t i = static_cast<std::size_t>(row) * width + col;
+                const float z = depth_scratch_[i];
+                if (!(z >= kMinimumDepthM && z <= maximum_depth_z_[i]))
+                    continue;
+                const float tolerance = kSupportBaseM + kSupportRelative * z;
+                const auto near = [&](std::size_t j)
+                {
+                    return std::abs(depth_scratch_[j] - z) <= tolerance;
+                };
+                if (near(i - width) + near(i + width) + near(i - 1) + near(i + 1) >= 2)
+                    filtered_depth_[i] = z;
+            }
+        }
+        filtered_depth_.swap(depth_scratch_);
+    }
+
     void IntegratePair(Pair& pair)
     {
         const auto total_begin = std::chrono::steady_clock::now();
@@ -1679,6 +1791,13 @@ private:
         camera.fy = static_cast<float>(depth.fy);
         camera.cx = static_cast<float>(depth.cx);
         camera.cy = static_cast<float>(depth.cy);
+        if (offline_ack_)
+        {
+            FilterOfflineDepth(camera);
+            // The TSDF projector samples by floor(), with pixel centres at half-integers.
+            camera.cx += 0.5F;
+            camera.cy += 0.5F;
+        }
         mapping_ros::mapping::Pose world_from_left = TransformFromPose(*pair.pose);
         if (gravity_align_map_)
         {
@@ -1890,6 +2009,8 @@ private:
     int pointcloud_max_points_{30000};
     double pointcloud_min_weight_{1.0};
     double pointcloud_surface_band_m_{-1.0};
+    std::string surface_pcd_file_;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr offline_ack_, offline_ready_;
     bool publish_debug_pointcloud_{false};
     bool mapping_enabled_{true};
     bool enable_gles_drm_{true};
@@ -1960,6 +2081,8 @@ private:
     rclcpp::Publisher<RenderFrameMessage>::SharedPtr render_output_pub_;
     std::unique_ptr<PairQueue> pair_queue_;
     std::vector<float> depth_scratch_;
+    mapping::Camera offline_camera_;
+    std::vector<float> maximum_depth_z_, filtered_depth_;
     std::vector<mapping_ros::RgbPixel> rgb_scratch_;
     std::mutex buffer_mutex_;
     std::mutex gravity_mutex_;

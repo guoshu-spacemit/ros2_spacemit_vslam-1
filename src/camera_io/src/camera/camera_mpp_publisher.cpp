@@ -61,6 +61,9 @@ CameraMppPublisher::CallbackReturn CameraMppPublisher::on_configure(const rclcpp
         file_start_ready_topic_ = get_parameter("file_start_ready_topic").as_string();
         if (!input_file_override_.empty())
         {
+            // The UVC recorder owns the compressed stream. MP4 only feeds the decoder.
+            if (config_.input_type == "uvc" && config_.decode_enabled)
+                config_.compressed_enabled = false;
             config_.input_type = "file";
             config_.input_file = std::filesystem::weakly_canonical(input_file_override_).string();
         }

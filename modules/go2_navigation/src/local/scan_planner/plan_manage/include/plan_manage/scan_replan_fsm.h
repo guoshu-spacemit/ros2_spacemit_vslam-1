@@ -2,10 +2,6 @@
  * @file scan_replan_fsm.h
  * @brief Select local goals and manage SCAN trajectory replanning.
  *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * 2026-12-20: Standardized SDK naming and formatting.
- * 2026-12-21: Corrected the modification date.
- * Changed the default global lookahead distance on 2026-12-02.
  * Includes code from EGO-Planner (GPLv3).
  */
 #ifndef SCAN_REPLAN_FSM_H

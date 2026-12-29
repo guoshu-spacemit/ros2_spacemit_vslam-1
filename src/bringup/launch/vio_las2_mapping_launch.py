@@ -37,6 +37,15 @@ def configure_execution(context):
         LaunchConfiguration(name).perform(context).strip()
         for name in ("slam_map_save_directory", "slam_map_load_directory")
     )
+    if native_map_io:
+        navigation = runpy.run_path(str(Path(__file__).with_name("navigation_launch.py")))
+        models = navigation["localization_models"](
+            lambda name: LaunchConfiguration(name, default="").perform(context))
+        actions.extend([
+            SetLaunchConfiguration("_slam_cosplace_config_file", models["cosplace_config_file"]),
+            SetLaunchConfiguration("_slam_cosplace_model_file", models["cosplace_model_file"]),
+            SetLaunchConfiguration("_slam_aliked_manifest_file", models["aliked_manifest_file"]),
+        ])
     actions.extend([
         SetLaunchConfiguration(
             "_localization_sigterm_timeout",
@@ -181,6 +190,9 @@ def reconstruction_arguments():
         DeclareLaunchArgument("slam_enabled", default_value="false"),
         DeclareLaunchArgument("slam_map_save_directory", default_value=""),
         DeclareLaunchArgument("slam_map_load_directory", default_value=""),
+        DeclareLaunchArgument("cosplace_config_file", default_value=""),
+        DeclareLaunchArgument("cosplace_model_file", default_value=""),
+        DeclareLaunchArgument("aliked_manifest_file", default_value=""),
         DeclareLaunchArgument("slam_save_timeout_sec", default_value="60.0"),
         DeclareLaunchArgument(
             "localization_shutdown_timeout_sec",
@@ -389,6 +401,11 @@ def reconstruction_arguments():
         DeclareLaunchArgument("depth_subsampling_factor", default_value="1"),
         DeclareLaunchArgument("esdf_update_hz", default_value="5.0"),
         DeclareLaunchArgument("esdf_max_pending_blocks", default_value="16384"),
+        DeclareLaunchArgument(
+            "surface_pcd_file",
+            default_value="",
+            description="On shutdown save the retained TSDF as a new XYZ PCD in an existing folder",
+        ),
         DeclareLaunchArgument("publish_debug_pointcloud", default_value="false"),
         DeclareLaunchArgument("pointcloud_max_points", default_value="30000"),
         DeclareLaunchArgument("pointcloud_publish_period_ms", default_value="500"),
@@ -405,8 +422,8 @@ def reconstruction_arguments():
     ]
 
 
-def reconstruction_node_options():
-    """Return node options shared by launch and session parameter validation."""
+def reconstruction_node_options(*, offline_mapping=False):
+    """Select the VIO frontend for offline pose estimation or ordinary localization."""
     camera_config_file = LaunchConfiguration("camera_config_file")
     calibration_file = LaunchConfiguration("calibration_file")
     model_path = LaunchConfiguration("model_path")
@@ -459,14 +476,17 @@ def reconstruction_node_options():
             sigterm_timeout=LaunchConfiguration("_localization_sigterm_timeout"),
             sigkill_timeout=LaunchConfiguration("_localization_sigkill_timeout"),
             prefix=LaunchConfiguration("_vio_node_prefix"),
-            # Only the relocalizer links the CosPlace library. Keep standalone SDK
-            # overrides out of native VIO. A non-directory also disables the SDK's
-            # fallback to /opt/spacemit-vslam/models when the file paths are empty.
+            # Both profiles use the SDK's platform-specific LK implementation.
             additional_env={
                 "LD_PRELOAD": "",
-                "SPACEMIT_COSPLACE_CONFIG": "",
-                "SPACEMIT_COSPLACE_MODEL": "",
-                "SPACEMIT_LEARNED_MANIFEST": "",
+                "SPACEMIT_VSLAM_DETECTOR": "gftt" if offline_mapping else "fast",
+                "SPACEMIT_VSLAM_MAX_FEATURES": "512" if offline_mapping else "384",
+                "SPACEMIT_COSPLACE_CONFIG": LaunchConfiguration(
+                    "_slam_cosplace_config_file", default=""),
+                "SPACEMIT_COSPLACE_MODEL": LaunchConfiguration(
+                    "_slam_cosplace_model_file", default=""),
+                "SPACEMIT_LEARNED_MANIFEST": LaunchConfiguration(
+                    "_slam_aliked_manifest_file", default=""),
                 "SPACEMIT_VSLAM_MODEL_DIR": "/dev/null",
             },
             parameters=[
@@ -753,6 +773,9 @@ def reconstruction_node_options():
                     "depth_subsampling_factor": LaunchConfiguration("depth_subsampling_factor"),
                     "esdf_update_hz": LaunchConfiguration("esdf_update_hz"),
                     "esdf_max_pending_blocks": LaunchConfiguration("esdf_max_pending_blocks"),
+                    "surface_pcd_file": ParameterValue(
+                        LaunchConfiguration("surface_pcd_file"), value_type=str
+                    ),
                     "publish_debug_pointcloud": LaunchConfiguration("publish_debug_pointcloud"),
                     "pointcloud_max_points": ParameterValue(
                         LaunchConfiguration("pointcloud_max_points"), value_type=int

@@ -2,12 +2,7 @@
  * @file planning_visualization.cpp
  * @brief Publish local plans and waypoints as ROS visualization markers.
  *
- * SpacemiT modified this file from the SCAN-Planner ROS 2 port for Go2 navigation.
- * 2026-12-20: Standardized SDK naming and formatting.
- * 2026-12-21: Corrected the modification date.
- * Updated marker publication to use the configured map frame.
  * Includes code from EGO-Planner (GPLv3).
- * Attribution and modification notice added on 2026-12-19.
  */
 #include <traj_utils/planning_visualization.h>
 #include <cmath>

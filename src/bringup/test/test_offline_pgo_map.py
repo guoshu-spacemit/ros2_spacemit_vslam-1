@@ -128,7 +128,25 @@ def test_incomplete_keyframe_history(indexed_site, missing):
         del summary["keyframe_stamps_ns"]
     write_json(path, **summary)
     with pytest.raises(ValueError, match="Incomplete keyframe admission history"):
+        site.save_trajectory()
+    assert not (site.root / "trajectory.json").exists()
+    with pytest.raises(ValueError, match="Incomplete keyframe admission history"):
         site.select_localization_poses()
+
+def test_unculled_legacy_checkpoint(indexed_site):
+    """Older summaries can omit admission times when every submitted pose survived."""
+    site = indexed_site
+    record_poses(site)
+    path = site.visual / "slam_save_summary.json"
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    del summary["keyframe_stamps_ns"]
+    write_json(path, **summary)
+    site.prepare_fusion()
+    site.save_trajectory()
+    assert (site.root / "trajectory.json").is_file()
+    assert not (site.visual / "keyframes.csv").exists()
+    site.select_localization_poses()
+    assert site.stats["admitted_keyframes"] == 2
 
 def test_long_recording_preserves_final_anchors(indexed_site, pipeline):
     """A long admission history must not truncate the trajectory or drop optimized poses."""
@@ -272,6 +290,34 @@ def prepare_offline_launch(site, target, monkeypatch, **arguments):
             if type(result).__name__ == "SetLaunchConfiguration":
                 result.visit(context)
     return nodes, callbacks
+
+def test_trajectory_only_allows_non_las2_crops(indexed_site, tmp_path, monkeypatch):
+    """VIO can use smaller paired crops, but LAS2 must reject them before depth replay."""
+    site = indexed_site
+    for eye in ("left", "right"):
+        site.camera["streams"][eye]["crop"].update(width=1600, height=1000)
+    site.configure_replay(16)
+    target = tmp_path / "vio_only"
+    nodes, callbacks = prepare_offline_launch(
+        site, target, monkeypatch, stop_after_trajectory="true", enable_las2="false",
+        left_eye_side="config", camera_config_file=str(site.camera_file))
+    shutil.copytree(site.index, target / "source/index", dirs_exist_ok=True)
+    callbacks[0]()
+    assert "vio_node" in nodes
+    callbacks[1]()
+    record_poses(site)
+    shutil.copytree(site.source, target / "source", dirs_exist_ok=True)
+    shutil.copytree(site.visual, target / "visual", dirs_exist_ok=True)
+    callbacks[2]()
+    assert (target / "trajectory.json").is_file()
+    assert "las2_node" not in nodes
+    resumed = tmp_path / "depth"
+    nodes, callbacks = prepare_offline_launch(
+        site, resumed, monkeypatch, trajectory_site=str(target))
+    (resumed / "visual/map.bin").write_bytes(b"fixture")
+    with pytest.raises(ValueError, match="Invalid camera layout"):
+        callbacks[0]()
+    assert "las2_node" not in nodes
 
 def test_trajectory_launch_waits_for_slam_exit(indexed_site, tmp_path, monkeypatch):
     """Do not start depth fusion or announce a checkpoint before the VIO writer closes."""

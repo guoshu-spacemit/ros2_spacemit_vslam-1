@@ -183,7 +183,8 @@ class MappingSite:
         _write(self.camera_file, self.camera)
 
     def save_trajectory(self):
-        """Keep the frame transform for resuming without marking the navigation site ready."""
+        """Publish a checkpoint only if its keyframes can be matched on resume."""
+        self._keyframe_anchors()
         _write(self.root / "trajectory.json", {
             "map_from_visual_map": self.transform.tolist(), "mapping": self.stats,
         })
@@ -317,8 +318,12 @@ class MappingSite:
             path_length_m=float(np.linalg.norm(np.diff(path[:, :3], axis=0), axis=1).sum()),
         )
 
-    def select_localization_poses(self):
-        """Fill gaps at 24-frame intervals while the localization map has capacity."""
+    def _keyframe_anchors(self):
+        """Match admitted keyframes to frozen exposures, including poses culled by PGO.
+
+        Return the exposure timestamps, admission indices and retained timestamps.
+        Raise ValueError if the history cannot reproduce the localization views.
+        """
         summary = _read(self.visual / "slam_save_summary.json")
         retained = [int(row["timestamp_ns"]) for row in _csv(self.visual / "slam_poses.csv")]
         # A checkpoint without admission history can only be reused when no poses were culled.
@@ -326,13 +331,18 @@ class MappingSite:
         if (not isinstance(admitted, list) or not admitted
                 or summary.get("mapping.submitted", len(admitted)) != len(admitted)):
             raise ValueError("Incomplete keyframe admission history in slam_save_summary.json")
-        frames = np.array([index for index, _ in self.fusion], dtype=np.int64)
         stamps = np.array([stamp for _, stamp in self.fusion], dtype=np.int64)
         anchors = np.searchsorted(stamps, admitted)
         if (len(retained) < 2 or np.any(np.diff(admitted) <= 0)
                 or not np.isin(retained, admitted).all() or np.any(anchors >= len(stamps))
                 or not np.array_equal(stamps[anchors], admitted)):
             raise ValueError("A localization keyframe is missing from the optimized trajectory")
+        return stamps, anchors, retained
+
+    def select_localization_poses(self):
+        """Fill gaps at 24-frame intervals while the localization map has capacity."""
+        stamps, anchors, retained = self._keyframe_anchors()
+        frames = np.array([index for index, _ in self.fusion], dtype=np.int64)
         endpoints = np.unique(np.r_[0, anchors, len(stamps) - 1])
         selected = set(endpoints)
         max_gap = 24

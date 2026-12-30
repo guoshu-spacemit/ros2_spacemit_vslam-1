@@ -111,9 +111,6 @@ def _setup(context, contract):
     layout = runpy.run_path(str(script.with_name("stereo_layout.py")))
     if not site.previous:
         layout["apply_left_eye_side"](site.camera, value("left_eye_side"))
-    # Resuming must retain the eye order of the frozen trajectory, even if the
-    # current live camera profile uses the opposite physical orientation.
-    crops = layout["las2_crop_parameters"](layout["resolve_layout"](site.camera))
     site.configure_replay(window)
     topics = site.camera["streams"]
     # Keep recorded sensor frames and pose estimates off the live navigation topics.
@@ -218,6 +215,8 @@ def _setup(context, contract):
         """Replay depth against frozen poses once the localization map is complete."""
         if not (site.visual / "map.bin").is_file():
             raise ValueError("CosPlace + ALIKED map export did not complete")
+        # Only LAS2 needs fixed USB crops. On resume, use the recorded eye order.
+        crops = layout["las2_crop_parameters"](layout["resolve_layout"](site.camera))
         pose_topic = "/offline/final_pose"
         depth_topic = "/offline/las2/depth_desc"
         ack = "/offline_map/fusion_ack"

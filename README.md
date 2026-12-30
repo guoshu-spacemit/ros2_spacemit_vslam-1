@@ -8,7 +8,7 @@
 | 实时查看轨迹、深度和建图 | 双目相机、标定、LAS2 | 按下文第 1 至 4 节启动 |
 | 在当前视野内局部避障 | 另需机身安装外参、底盘 | [局部导航](src/navigation_bridge/navigation_workflow.md#6-只运行局部导航) |
 | 使用已有场地全局导航 | 视觉地图、PCT 层析图及配套参数、机身安装外参 | [Go2 实机启动](src/navigation_bridge/navigation_workflow.md#已有配套地图时快速启动-go2) |
-| 建立新场地地图 | 标定、场地采集数据、配准后的地面与障碍物点云 | [建图与地图生成](src/navigation_bridge/navigation_workflow.md#2-采集并保存视觉地图) |
+| 建立新场地地图 | 标定、带 IMU 的双目 MP4 和建图模型 | [从录像生成导航地图](src/navigation_bridge/navigation_workflow.md#在-k3-上用一段录像生成整套导航地图) |
 | 在电脑查看导航地图和视频 | 板端 EGL/GLES 驱动，WebRTC 另需网关 | [RTSP 和 WebRTC](src/rtsp_preview/README.md#叠加导航地图和双目深度) |
 
 学习特征地图依赖支持 `DeformConv` 的 ALIKED 推理运行库。
@@ -84,7 +84,9 @@ mm --with-deps -j2
 
 构建会从源码生成定位和建图动态库，编译相机、深度后端、导航规划器及 ROS 2 节点，
 并将各组件安装到 SDK 的 `output/staging`。升级时请一起更新应用和两个算法仓库。
-遇到 `SDK header mismatch` 时，确认上表各目录来自同一版 SDK，再重新构建。
+`vio` 需要 [VSLAM SDK 的轨迹导出接口](https://github.com/spacemit-robotics/spacemit_vslam/pull/3)。
+如果 CMake 找不到 `trajectory_export` 组件或报告 `SDK header mismatch`，
+请按第 1 节同步应用和 SDK 源码，再执行 `mm --with-deps -j2`，一起更新头文件和动态库。
 
 每次打开新终端，请先加载运行环境。以下各节使用的 `app` 是应用源码目录。
 
